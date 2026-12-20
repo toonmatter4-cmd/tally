@@ -1,0 +1,16 @@
+{
+  "name": "tally",
+  "version": "0.0.1",
+  "private": true,
+  "description": "tally: a private on-screen copilot for online meetings",
+  "license": "MIT",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build --bundles nsis",
+    "tauri": "tauri",
+    "test": "node --test \"frontend/test/**/*.test.js\""
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  }
+}
