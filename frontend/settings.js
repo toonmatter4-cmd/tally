@@ -219,6 +219,79 @@
     }
   });
 
+  // ---- Logs tab ----
+  var logFilter = 'ALL';
+  var logEntries = [];
+
+  function formatLogEntry(e) {
+    var base = e.ts + ' ' + e.level + ' ' + e.target + ': ' + e.message;
+    return e.fields ? base + ' [' + e.fields + ']' : base;
+  }
+
+  function renderLogs() {
+    var list = $('log-list');
+    list.textContent = logEntries.map(formatLogEntry).join('\n');
+    list.scrollTop = list.scrollHeight;
+  }
+
+  function fetchLogs() {
+    invoke('get_logs', { level: logFilter })
+      .then(function (entries) {
+        logEntries = Array.isArray(entries) ? entries : [];
+        renderLogs();
+      })
+      .catch(function (err) {
+        showMsg('logs-msg', String(err), false);
+      });
+  }
+
+  function matchesFilter(filter, entryLevel) {
+    if (filter === 'ALL') return true;
+    if (filter === 'ERROR') return entryLevel === 'ERROR';
+    if (filter === 'WARN') return entryLevel === 'WARN' || entryLevel === 'ERROR';
+    if (filter === 'INFO') return entryLevel === 'INFO' || entryLevel === 'WARN' || entryLevel === 'ERROR';
+    return true;
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll('.log-filters button'), function (btn) {
+    btn.addEventListener('click', function () {
+      logFilter = btn.getAttribute('data-level') || 'ALL';
+      Array.prototype.forEach.call(document.querySelectorAll('.log-filters button'), function (b) {
+        b.classList.toggle('active-filter', b === btn);
+      });
+      fetchLogs();
+    });
+  });
+
+  $('logs-copy').addEventListener('click', function () {
+    var text = logEntries.map(formatLogEntry).join('\n');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text)
+        .then(function () { showMsg('logs-msg', 'Copied ' + logEntries.length + ' lines.', true); })
+        .catch(function () { showMsg('logs-msg', 'Copy failed.', false); });
+    } else {
+      showMsg('logs-msg', 'Clipboard unavailable.', false);
+    }
+  });
+
+  $('logs-clear').addEventListener('click', function () {
+    invoke('clear_logs')
+      .then(function () {
+        logEntries = [];
+        renderLogs();
+        showMsg('logs-msg', 'Logs cleared.', true);
+      })
+      .catch(function (err) { showMsg('logs-msg', String(err), false); });
+  });
+
+  listen('log_entry', function (event) {
+    var e = event.payload;
+    if (!e || !matchesFilter(logFilter, e.level)) return;
+    logEntries.push(e);
+    if (logEntries.length > 2000) logEntries.shift();
+    renderLogs();
+  });
+
   // ---- Load initial state ----
   function loadAll() {
     invoke('get_settings')
@@ -231,7 +304,9 @@
           ? 'yes (affinity 17)'
           : 'affinity ' + resp.protectionAffinity;
         $('about-limitation').textContent = resp.limitation;
+        $('logs-limitation').textContent = resp.limitation;
         window.TallyTooltips.initTooltips(document);
+        fetchLogs();
       })
       .catch(function (err) {
         showMsg('hotkey-msg', String(err), false);

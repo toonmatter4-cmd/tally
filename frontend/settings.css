@@ -189,6 +189,39 @@ input[type="range"] {
   margin: 0;
 }
 
+.log-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.log-filters,
+.log-actions {
+  display: flex;
+  gap: 4px;
+}
+
+button.secondary.active-filter {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.log-list {
+  margin: 0;
+  padding: 8px;
+  height: 280px;
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: 11px/1.4 Consolas, "Courier New", monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+}
+
 [hidden] {
   display: none !important;
 }

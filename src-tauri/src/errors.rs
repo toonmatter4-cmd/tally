@@ -4,7 +4,7 @@
 use thiserror::Error;
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
-#[allow(dead_code)]
+#[allow(dead_code)] // provider/audio variants used in Phases 2–5
 pub enum TallyError {
     #[error("no keys configured")]
     NoKeysConfigured,
@@ -48,7 +48,6 @@ pub enum TallyError {
 
 impl TallyError {
     /// One-line plain-English message suitable for display on the overlay (spec section 10).
-    #[allow(dead_code)]
     pub fn user_message(&self) -> String {
         match self {
             Self::NoKeysConfigured => "Add an API key in Settings.".to_string(),

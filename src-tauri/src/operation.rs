@@ -21,25 +21,24 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum OpKind {
     Listen,
     See,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum InputData {
     /// Raw audio snapshot bytes (in Phase 1, a small fake placeholder).
+    #[allow(dead_code)] // read in Phase 4 (WAV snapshot)
     AudioSnapshot(Vec<u8>),
     /// Upgraded transcript produced from the audio snapshot.
     Transcript(String),
     /// Screenshot bytes (in Phase 1, a small fake placeholder).
+    #[allow(dead_code)] // read in Phase 3 (vision request)
     Screenshot(Vec<u8>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct LastInput {
     pub input_id: u64,
     pub kind: OpKind,
@@ -48,7 +47,6 @@ pub struct LastInput {
 
 /// Handle passed to a running operation task.
 #[derive(Clone, Debug)]
-#[allow(dead_code)]
 pub struct OpHandle {
     pub op_id: u64,
     pub epoch: u64,
@@ -192,7 +190,7 @@ impl ControllerState {
 }
 
 /// Computes `min(step, remaining)`. Returns `None` if less than `MIN_ATTEMPT_REMAINING` remains.
-#[allow(dead_code)]
+#[allow(dead_code)] // used in Phase 2 provider retry/failover loop
 pub fn effective_timeout(step: Duration, deadline: Instant) -> Option<Duration> {
     let now = Instant::now();
     let remaining = deadline.saturating_duration_since(now);
@@ -202,14 +200,12 @@ pub fn effective_timeout(step: Duration, deadline: Instant) -> Option<Duration> 
     Some(step.min(remaining))
 }
 
-#[allow(dead_code)]
 pub struct OperationController {
     state: Mutex<ControllerState>,
     sink: Arc<dyn StatusSink>,
     runtime: tokio::runtime::Handle,
 }
 
-#[allow(dead_code)]
 impl OperationController {
     pub fn new(sink: Arc<dyn StatusSink>, runtime: tokio::runtime::Handle) -> Self {
         Self {
@@ -227,22 +223,27 @@ impl OperationController {
         &self.runtime
     }
 
+    #[cfg(test)]
     pub fn epoch(&self) -> u64 {
         lock(&self.state).epoch
     }
 
+    #[cfg(test)]
     pub fn last_input(&self) -> Option<LastInput> {
         lock(&self.state).last_input.clone()
     }
 
+    #[cfg(test)]
     pub fn displayed_answer(&self) -> String {
         lock(&self.state).displayed_answer.clone()
     }
 
+    #[cfg(test)]
     pub fn displayed_heard(&self) -> Option<String> {
         lock(&self.state).displayed_heard.clone()
     }
 
+    #[cfg(test)]
     pub fn displayed_sources(&self) -> Vec<String> {
         lock(&self.state).displayed_sources.clone()
     }

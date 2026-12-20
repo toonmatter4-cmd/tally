@@ -19,6 +19,7 @@
       <button type="button" class="tab active" data-tab="hotkeys">Hotkeys</button>
       <button type="button" class="tab" data-tab="display">Display</button>
       <button type="button" class="tab" data-tab="audio">Audio</button>
+      <button type="button" class="tab" data-tab="logs">Logs</button>
       <button type="button" class="tab" data-tab="about">About</button>
     </nav>
 
@@ -77,6 +78,24 @@
           <button id="reset-audio" type="button" class="secondary">Reset defaults</button>
         </div>
         <p id="audio-msg" class="msg ok" hidden></p>
+      </section>
+
+      <section id="tab-logs" class="panel" hidden>
+        <p id="logs-limitation" class="focus-hint" style="margin-bottom:8px;">Until Phase 4, capture keeps running in memory while Meeting mode is OFF; Panic does not wipe the real audio buffer.</p>
+        <div class="log-toolbar">
+          <div class="log-filters">
+            <button type="button" class="secondary active-filter" data-level="ALL">ALL</button>
+            <button type="button" class="secondary" data-level="ERROR">ERROR</button>
+            <button type="button" class="secondary" data-level="WARN">WARN</button>
+            <button type="button" class="secondary" data-level="INFO">INFO</button>
+          </div>
+          <div class="log-actions">
+            <button id="logs-copy" type="button" class="secondary">Copy</button>
+            <button id="logs-clear" type="button" class="secondary">Clear</button>
+          </div>
+        </div>
+        <pre id="log-list" class="log-list"></pre>
+        <p id="logs-msg" class="msg ok" hidden></p>
       </section>
 
       <section id="tab-about" class="panel" hidden>

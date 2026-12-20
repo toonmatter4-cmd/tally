@@ -2,21 +2,18 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 //! tally: private on-screen meeting copilot overlay.
-//! Phase 1E: settings store, Settings window (content protected + focusable), live Display &
-//! Hotkeys editing.
+//! Phase 1F: structured privacy-safe logging (in-memory ring + rolling daily file) and Logs tab.
 //!
 //! Limitation (Phase 1): Until Phase 4, capture keeps running in memory while Meeting mode is OFF;
 //! Panic does not wipe the real audio buffer.
 
-// Phase 1 dead-code checklist (remaining `#[allow(dead_code)]` attributes):
-// - defaults.rs (step timeouts) / errors.rs (provider variants): removed in Phase 2
-// Audit all remaining `#[allow(dead_code)]` at the end of Phase 1 (sub-step 1F).
 mod audio;
 mod defaults;
 mod diag;
 mod errors;
 mod hit_test;
 mod hotkeys;
+mod log;
 mod operation;
 mod overlay;
 mod panic;
@@ -27,6 +24,7 @@ mod status;
 use diag::{lock, Shared};
 use hit_test::Rect;
 use hotkeys::{HotkeyAction, HotkeyState};
+use log::{LogEntry, LogRing, RingLayer};
 use operation::OperationController;
 use overlay::TauriSink;
 use serde::Serialize;
@@ -34,6 +32,7 @@ use settings_store::{AudioSettings, DisplaySettings, Settings, SettingsState};
 use status::StatusPayload;
 use std::sync::Arc;
 use tauri::{Emitter, Manager, WindowEvent};
+use tracing_subscriber::prelude::*;
 use tracing_subscriber::EnvFilter;
 
 const PHASE1_LIMITATION: &str =
@@ -194,6 +193,16 @@ fn reset_all_hotkeys(app: tauri::AppHandle) -> Result<SettingsResponse, String> 
 }
 
 #[tauri::command]
+fn get_logs(ring: tauri::State<'_, Arc<LogRing>>, level: String) -> Vec<LogEntry> {
+    ring.entries(&level)
+}
+
+#[tauri::command]
+fn clear_logs(ring: tauri::State<'_, Arc<LogRing>>) {
+    ring.clear();
+}
+
+#[tauri::command]
 fn hide_settings(app: tauri::AppHandle) {
     overlay::hide_settings_window(&app);
 }
@@ -203,17 +212,41 @@ fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
+fn init_logging(
+    ring: Arc<LogRing>,
+    log_dir: Option<std::path::PathBuf>,
+) -> Option<tracing_appender::non_blocking::WorkerGuard> {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let (file_layer, guard) = match log_dir.and_then(|d| log::init_file_appender(&d).ok()) {
+        Some((non_blocking, guard)) => {
+            let layer = tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(non_blocking);
+            (Some(layer), Some(guard))
+        }
+        None => (None, None),
+    };
+    let _ = tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer())
+        .with(RingLayer::new(ring))
+        .with(file_layer)
+        .try_init();
+    guard
+}
+
 fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
+    let log_ring = Arc::new(LogRing::default());
+    let log_dir = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .map(|p| p.join("dev.tally.overlay").join("logs"));
+    let _log_guard = init_logging(Arc::clone(&log_ring), log_dir);
 
     let shared = Arc::new(Shared::default());
     let hotkey_state = Arc::new(HotkeyState::default());
     let for_setup = Arc::clone(&shared);
     let hk_for_setup = Arc::clone(&hotkey_state);
+    let ring_for_setup = Arc::clone(&log_ring);
 
     let result = tauri::Builder::default()
         .plugin(
@@ -223,6 +256,7 @@ fn main() {
         )
         .manage(shared)
         .manage(hotkey_state)
+        .manage(log_ring)
         .on_window_event(|window, event| {
             // Closing Settings with its title-bar x hides it instead of quitting tally.
             if window.label() == overlay::SETTINGS_LABEL {
@@ -244,10 +278,14 @@ fn main() {
             rebind_hotkey,
             reset_hotkey,
             reset_all_hotkeys,
+            get_logs,
+            clear_logs,
             hide_settings,
             quit_app
         ])
         .setup(move |app| {
+            ring_for_setup.attach_app(app.handle().clone());
+
             let config_dir = app
                 .path()
                 .app_config_dir()

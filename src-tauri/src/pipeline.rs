@@ -10,7 +10,6 @@ use std::time::Duration;
 use tokio::time::sleep;
 
 #[derive(Clone, Debug)]
-#[allow(dead_code)]
 pub struct FakePipelineConfig {
     pub capture_delay: Duration,
     pub transcribe_delay: Duration,
@@ -60,7 +59,6 @@ async fn wait_stage(handle: &OpHandle, delay: Duration) -> Result<(), TallyError
 }
 
 /// Runs a fake Listen or See operation to completion, error, cancellation, or deadline.
-#[allow(dead_code)]
 pub async fn run_fake_operation(
     controller: Arc<OperationController>,
     handle: OpHandle,

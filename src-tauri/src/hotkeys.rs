@@ -179,7 +179,6 @@ pub trait ShortcutRegistrar {
 
 /// Validates and re-registers a single hotkey. If the OS refuses the new combo, the old binding
 /// stays active and `TAKEN_BY_OTHER_APP` is returned.
-#[allow(dead_code)]
 pub fn try_rebind(
     registrar: &mut dyn ShortcutRegistrar,
     bindings: &mut BTreeMap<HotkeyAction, String>,
@@ -403,6 +402,7 @@ fn dispatch_action(
             log_hotkey_latency(action, pressed_at);
         }
         HotkeyAction::Panic => {
+            crate::overlay::hide_settings_window(app);
             crate::panic::trigger_panic(controller);
             log_hotkey_latency(action, pressed_at);
         }

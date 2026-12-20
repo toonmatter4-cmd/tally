@@ -4,15 +4,16 @@
 //! Panic does not wipe the buffer.
 
 use serde::Serialize;
+#[cfg(test)]
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Current Meeting mode state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
 pub enum MeetingState {
     Off,
+    #[allow(dead_code)] // surfaced by audio bridge when real start/stop arrives
     Starting,
     Buffering,
     DeviceLost,
@@ -21,7 +22,6 @@ pub enum MeetingState {
 /// Current operation state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
 pub enum OpState {
     Idle,
     Capturing,
@@ -30,12 +30,12 @@ pub enum OpState {
     Thinking,
     Streaming,
     Error,
+    #[allow(dead_code)] // kept for spec state model completeness
     Cancelled,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub struct KeyStatus {
     pub slot: u8,
     pub total: u8,
@@ -57,7 +57,6 @@ impl Default for KeyStatus {
 /// Exact status object shape described in spec section 4.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub struct StatusPayload {
     pub meeting: MeetingState,
     pub buffer_sec: u32,
@@ -74,7 +73,6 @@ pub struct StatusPayload {
 /// Tagged events emitted alongside `StatusPayload` so the overlay can drop stale chunks by `opId`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub struct HeardEvent {
     pub op_id: u64,
     pub text: String,
@@ -82,7 +80,6 @@ pub struct HeardEvent {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub struct AnswerDeltaEvent {
     pub op_id: u64,
     pub delta: String,
@@ -90,7 +87,6 @@ pub struct AnswerDeltaEvent {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub struct AnswerDoneEvent {
     pub op_id: u64,
     pub sources: Vec<String>,
@@ -99,7 +95,6 @@ pub struct AnswerDoneEvent {
 
 /// Sink for events produced by the operation controller. Production uses Tauri events (1B);
 /// tests use `RecordingSink`.
-#[allow(dead_code)]
 pub trait StatusSink: Send + Sync {
     fn emit_status(&self, status: StatusPayload);
     fn emit_heard(&self, event: HeardEvent);
@@ -109,7 +104,6 @@ pub trait StatusSink: Send + Sync {
     fn set_overlay_visible(&self, visible: bool);
 }
 
-#[allow(dead_code)]
 pub fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -162,11 +156,6 @@ impl RecordingSink {
         Arc::new(Self::default())
     }
 }
-
-/// Silence unused-import warning when compiled without tests.
-#[cfg(not(test))]
-#[allow(dead_code)]
-fn _keep_imports(_: Arc<Mutex<()>>) {}
 
 #[cfg(test)]
 mod tests {
