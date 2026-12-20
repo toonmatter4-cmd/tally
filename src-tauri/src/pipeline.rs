@@ -211,7 +211,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn listen_when_meeting_mode_off_errors() {
         let sink = RecordingSink::arc();
-        let ctrl = OperationController::new(sink);
+        let ctrl = Arc::new(OperationController::new(sink));
         let err = ctrl.start_listen(vec![1]).unwrap_err();
         assert_eq!(err, TallyError::MeetingModeOff);
         assert_eq!(
@@ -514,7 +514,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn fresh_retry_with_nothing_stored_sets_message() {
         let sink = RecordingSink::arc();
-        let ctrl = OperationController::new(sink);
+        let ctrl = Arc::new(OperationController::new(sink));
         assert_eq!(ctrl.retry_last().unwrap_err(), TallyError::NothingToRetry);
         assert_eq!(ctrl.status().message.as_deref(), Some("Nothing to retry."));
     }
@@ -591,5 +591,109 @@ mod tests {
         assert_eq!(ctrl.displayed_heard(), None);
         assert_eq!(ctrl.retry_last().unwrap_err(), TallyError::NothingToRetry);
         assert!(!sink.clears.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn watchdog_times_out_even_when_stage_ignores_token() {
+        let (ctrl, sink) = make_ctrl();
+        let h = ctrl.start_listen(vec![1]).unwrap();
+        // Deliberately misbehaving stage: sleeps forever and ignores both token and deadline.
+        let bad_stage = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(300)).await;
+        });
+        tokio::time::advance(Duration::from_secs(91)).await;
+        tokio::task::yield_now().await;
+
+        assert!(h.token.is_cancelled());
+        assert_eq!(ctrl.status().op, OpState::Error);
+        assert_eq!(
+            ctrl.status().message.as_deref(),
+            Some("Timed out. Press Ctrl+Alt+R to retry.")
+        );
+        assert!(!ctrl.try_append_answer_delta(&h, "LATE".to_string()));
+        let timeouts = sink
+            .statuses
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|s| s.message.as_deref() == Some("Timed out. Press Ctrl+Alt+R to retry."))
+            .count();
+        assert_eq!(timeouts, 1);
+        bad_stage.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn watchdog_exits_on_normal_finish_and_never_changes_state() {
+        let (ctrl, sink) = make_ctrl();
+        let h = ctrl.start_listen(vec![1]).unwrap();
+        assert!(ctrl.try_append_answer_delta(&h, "OK_ANSWER".to_string()));
+        assert!(ctrl.try_finish(&h, vec![], vec![]));
+        let events_at_finish = sink.statuses.lock().unwrap().len();
+        assert!(!h.token.is_cancelled());
+
+        // Advance well past 90 s: watchdog must already have exited cleanly and touch nothing.
+        tokio::time::advance(Duration::from_secs(120)).await;
+        tokio::task::yield_now().await;
+
+        assert!(!h.token.is_cancelled());
+        assert_eq!(ctrl.status().op, OpState::Idle);
+        assert_eq!(ctrl.displayed_answer(), "OK_ANSWER");
+        assert!(ctrl.status().message.is_none());
+        assert_eq!(sink.statuses.lock().unwrap().len(), events_at_finish);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn watchdog_from_op_a_never_touches_op_b() {
+        let (ctrl, _) = make_ctrl();
+        let h_a = ctrl.start_listen(vec![1]).unwrap();
+        tokio::time::advance(Duration::from_secs(60)).await;
+        tokio::task::yield_now().await;
+
+        // Replace A with B at t=60 s (so A's old deadline would have been t=90 s, B's is t=150 s).
+        let (h_b, _) = ctrl.retry_last().unwrap();
+        assert!(h_a.token.is_cancelled());
+        assert!(ctrl.try_append_answer_delta(&h_b, "B_PROGRESS".to_string()));
+
+        // Pass A's old deadline (t=95 s): B must be completely untouched.
+        tokio::time::advance(Duration::from_secs(35)).await;
+        tokio::task::yield_now().await;
+
+        assert!(!h_b.token.is_cancelled());
+        assert_eq!(ctrl.status().op_id, h_b.op_id);
+        assert_eq!(ctrl.status().op, OpState::Streaming);
+        assert_eq!(ctrl.displayed_answer(), "B_PROGRESS");
+        assert!(ctrl.status().message.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pipeline_and_watchdog_racing_at_deadline_emit_one_timeout() {
+        let (ctrl, sink) = make_ctrl();
+        let h = ctrl.start_listen(vec![1]).unwrap();
+        let cfg = FakePipelineConfig {
+            capture_delay: Duration::from_secs(120),
+            ..Default::default()
+        };
+        let task = tokio::spawn(run_fake_operation(ctrl.clone(), h.clone(), None, cfg));
+        // Jump straight to the exact deadline instant so both the pipeline and watchdog wake up.
+        tokio::time::advance(Duration::from_secs(90)).await;
+        tokio::task::yield_now().await;
+        task.await.unwrap();
+
+        // Also call try_timeout directly again to prove idempotency.
+        assert!(!ctrl.try_timeout(&h));
+        assert!(h.token.is_cancelled());
+        assert_eq!(ctrl.status().op, OpState::Error);
+        assert_eq!(
+            ctrl.status().message.as_deref(),
+            Some("Timed out. Press Ctrl+Alt+R to retry.")
+        );
+        let timeouts = sink
+            .statuses
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|s| s.message.as_deref() == Some("Timed out. Press Ctrl+Alt+R to retry."))
+            .count();
+        assert_eq!(timeouts, 1);
     }
 }

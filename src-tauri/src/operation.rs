@@ -64,6 +64,9 @@ struct ActiveOp {
     epoch: u64,
     input_id: u64,
     token: CancellationToken,
+    /// Separate private signal so the watchdog exits immediately on normal finish/fail without
+    /// falsely marking `handle.token` as cancelled.
+    watchdog_done: CancellationToken,
 }
 
 struct ControllerState {
@@ -153,22 +156,29 @@ impl ControllerState {
         }
     }
 
-    fn allocate_op(&mut self, kind: OpKind, input_id: u64, now: Instant) -> OpHandle {
+    fn allocate_op(
+        &mut self,
+        kind: OpKind,
+        input_id: u64,
+        now: Instant,
+    ) -> (OpHandle, CancellationToken) {
         self.next_op_id += 1;
         let op_id = self.next_op_id;
         let token = CancellationToken::new();
+        let watchdog_done = CancellationToken::new();
         let deadline = now + OPERATION_DEADLINE;
         self.current_op = Some(ActiveOp {
             op_id,
             epoch: self.epoch,
             input_id,
             token: token.clone(),
+            watchdog_done: watchdog_done.clone(),
         });
         self.displayed_op_id = op_id;
         self.op_state = OpState::Capturing;
         self.op_since = now_millis();
         self.message = None;
-        OpHandle {
+        let handle = OpHandle {
             op_id,
             epoch: self.epoch,
             input_id,
@@ -176,7 +186,8 @@ impl ControllerState {
             token,
             deadline,
             started_at: now,
-        }
+        };
+        (handle, watchdog_done)
     }
 }
 
@@ -295,8 +306,30 @@ impl OperationController {
         self.sink.emit_status(payload);
     }
 
+    /// Spawns a private watchdog tied to `handle`'s `op_id`, `epoch`, `deadline`, and
+    /// `watchdog_done`. Always called inside `start_listen`, `start_see`, and `retry_last`.
+    fn spawn_watchdog(self: &Arc<Self>, handle: OpHandle, watchdog_done: CancellationToken) {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            tracing::warn!(
+                op_id = handle.op_id,
+                "no tokio runtime; deadline watchdog not armed"
+            );
+            return;
+        };
+        let ctrl = Arc::clone(self);
+        rt.spawn(async move {
+            tokio::select! {
+                () = watchdog_done.cancelled() => {}
+                () = handle.token.cancelled() => {}
+                () = tokio::time::sleep_until(handle.deadline) => {
+                    let _ = ctrl.try_timeout(&handle);
+                }
+            }
+        });
+    }
+
     /// Starts a new Listen operation. Rejects with `MeetingModeOff` or `Busy` as required by spec.
-    pub fn start_listen(&self, audio_snapshot: Vec<u8>) -> Result<OpHandle, TallyError> {
+    pub fn start_listen(self: &Arc<Self>, audio_snapshot: Vec<u8>) -> Result<OpHandle, TallyError> {
         let started = Instant::now();
         let (res, payload) = {
             let mut s = lock(&self.state);
@@ -314,24 +347,28 @@ impl OperationController {
                     kind: OpKind::Listen,
                     data: InputData::AudioSnapshot(audio_snapshot),
                 });
-                let handle = s.allocate_op(OpKind::Listen, input_id, started);
-                (Ok(handle), s.status_payload())
+                let (handle, wd) = s.allocate_op(OpKind::Listen, input_id, started);
+                (Ok((handle, wd)), s.status_payload())
             }
         };
         self.sink.emit_status(payload);
-        if let Ok(ref h) = res {
-            tracing::info!(
-                op_id = h.op_id,
-                input_id = h.input_id,
-                kind = "listen",
-                "operation started"
-            );
+        match res {
+            Ok((h, wd)) => {
+                tracing::info!(
+                    op_id = h.op_id,
+                    input_id = h.input_id,
+                    kind = "listen",
+                    "operation started"
+                );
+                self.spawn_watchdog(h.clone(), wd);
+                Ok(h)
+            }
+            Err(e) => Err(e),
         }
-        res
     }
 
     /// Starts a new See operation. Rejects with `Busy` if another operation is running.
-    pub fn start_see(&self, screenshot_bytes: Vec<u8>) -> Result<OpHandle, TallyError> {
+    pub fn start_see(self: &Arc<Self>, screenshot_bytes: Vec<u8>) -> Result<OpHandle, TallyError> {
         let started = Instant::now();
         let (res, payload) = {
             let mut s = lock(&self.state);
@@ -346,35 +383,40 @@ impl OperationController {
                     kind: OpKind::See,
                     data: InputData::Screenshot(screenshot_bytes),
                 });
-                let handle = s.allocate_op(OpKind::See, input_id, started);
-                (Ok(handle), s.status_payload())
+                let (handle, wd) = s.allocate_op(OpKind::See, input_id, started);
+                (Ok((handle, wd)), s.status_payload())
             }
         };
         self.sink.emit_status(payload);
-        if let Ok(ref h) = res {
-            tracing::info!(
-                op_id = h.op_id,
-                input_id = h.input_id,
-                kind = "see",
-                "operation started"
-            );
+        match res {
+            Ok((h, wd)) => {
+                tracing::info!(
+                    op_id = h.op_id,
+                    input_id = h.input_id,
+                    kind = "see",
+                    "operation started"
+                );
+                self.spawn_watchdog(h.clone(), wd);
+                Ok(h)
+            }
+            Err(e) => Err(e),
         }
-        res
     }
 
     /// Atomic Retry Last (spec section 4): cancels any active op, keeps the EXACT same `input_id`
     /// and stored input, starts a fresh `op_id` with a fresh token and 90 s deadline.
-    pub fn retry_last(&self) -> Result<(OpHandle, LastInput), TallyError> {
+    pub fn retry_last(self: &Arc<Self>) -> Result<(OpHandle, LastInput), TallyError> {
         let started = Instant::now();
         let (res, payload) = {
             let mut s = lock(&self.state);
             let res = if let Some(last) = s.last_input.clone() {
                 if let Some(active) = s.current_op.take() {
                     tracing::info!(op_id = active.op_id, "operation cancelled by retry");
+                    active.watchdog_done.cancel();
                     active.token.cancel();
                 }
-                let handle = s.allocate_op(last.kind, last.input_id, started);
-                Ok((handle, last))
+                let (handle, wd) = s.allocate_op(last.kind, last.input_id, started);
+                Ok((handle, wd, last))
             } else {
                 s.message = Some(TallyError::NothingToRetry.user_message());
                 Err(TallyError::NothingToRetry)
@@ -382,10 +424,14 @@ impl OperationController {
             (res, s.status_payload())
         };
         self.sink.emit_status(payload);
-        if let Ok((ref h, _)) = res {
-            tracing::info!(op_id = h.op_id, input_id = h.input_id, "operation retried");
+        match res {
+            Ok((h, wd, last)) => {
+                tracing::info!(op_id = h.op_id, input_id = h.input_id, "operation retried");
+                self.spawn_watchdog(h.clone(), wd);
+                Ok((h, last))
+            }
+            Err(e) => Err(e),
         }
-        res
     }
 
     /// Aborts any running operation without changing Meeting mode or `last_input`.
@@ -394,6 +440,7 @@ impl OperationController {
         let (cancelled_id, payload) = {
             let mut s = lock(&self.state);
             let id = s.current_op.take().map(|active| {
+                active.watchdog_done.cancel();
                 active.token.cancel();
                 active.op_id
             });
@@ -422,6 +469,7 @@ impl OperationController {
             let epoch = s.epoch;
             // (2) cancel current op and clear current_op
             let cancelled_id = s.current_op.take().map(|active| {
+                active.watchdog_done.cancel();
                 active.token.cancel();
                 active.op_id
             });
@@ -555,7 +603,9 @@ impl OperationController {
                 return false;
             }
             let latency_ms = u64::try_from(handle.started_at.elapsed().as_millis()).unwrap_or(0);
-            s.current_op = None;
+            if let Some(active) = s.current_op.take() {
+                active.watchdog_done.cancel();
+            }
             s.op_state = OpState::Idle;
             s.last_latency_ms = Some(latency_ms);
             s.displayed_sources = sources.clone();
@@ -589,7 +639,9 @@ impl OperationController {
                 drop_stale(handle);
                 return false;
             }
-            s.current_op = None;
+            if let Some(active) = s.current_op.take() {
+                active.watchdog_done.cancel();
+            }
             s.op_state = OpState::Error;
             s.message = Some(msg);
             s.status_payload()
@@ -600,6 +652,8 @@ impl OperationController {
     }
 
     /// Fires the cancellation token and reports `TimedOut` if the operation is still current.
+    /// Idempotent: calling it again after the op finished, timed out, was cancelled, or was
+    /// replaced by a newer op does nothing and emits nothing.
     pub fn try_timeout(&self, handle: &OpHandle) -> bool {
         let payload = {
             let mut s = lock(&self.state);
@@ -607,8 +661,10 @@ impl OperationController {
                 drop_stale(handle);
                 return false;
             }
+            if let Some(active) = s.current_op.take() {
+                active.watchdog_done.cancel();
+            }
             handle.token.cancel();
-            s.current_op = None;
             s.op_state = OpState::Error;
             s.message = Some(TallyError::TimedOut.user_message());
             s.status_payload()
