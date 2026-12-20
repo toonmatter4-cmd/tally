@@ -223,6 +223,10 @@ impl OperationController {
         lock(&self.state).status_payload()
     }
 
+    pub fn runtime(&self) -> &tokio::runtime::Handle {
+        &self.runtime
+    }
+
     pub fn epoch(&self) -> u64 {
         lock(&self.state).epoch
     }

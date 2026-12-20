@@ -78,8 +78,12 @@ test('clear wipes answer, heard, sources, tags, message, and meeting state on Pa
   S.applyAnswerDone(s, { opId: 3, sources: ['example.com'], tags: ['from web'] });
   S.toggleHeard(s);
 
-  assert.equal(S.formatStatusMeta(s), 'Key 2/3 · groq · OK · 1.8s');
+  assert.equal(S.formatStatusMeta(s), 'Key 2/3 · Groq · OK · 1.8s');
   assert.equal(S.shouldShowCard(s), true);
+
+  const fake = S.createInitialState();
+  fake.lastLatencyMs = 1200;
+  assert.equal(S.formatStatusMeta(fake), 'Key -/- · Fake · OK · 1.2s');
 
   S.applyClear(s);
   assert.equal(s.meeting, 'off');

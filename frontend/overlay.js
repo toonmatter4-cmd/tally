@@ -53,11 +53,6 @@
     renderState();
   });
 
-  // TEMPORARY (1B only; replaced by Ctrl+Alt+M in 1C)
-  $('debug-meeting').addEventListener('click', function () {
-    invoke('debug_toggle_meeting').catch(function () {});
-  });
-
   // ---- 3. Render status & optional debug diagnostics ----
   function set(id, text, cls) {
     var el = $(id);
@@ -196,7 +191,6 @@
     .then(function (cfg) {
       debugDiag = Boolean(cfg && cfg.debugDiag);
       $('diag-panel').hidden = !debugDiag;
-      $('debug-meeting').hidden = !debugDiag;
       if (cfg && cfg.status) {
         S.applyStatus(state, cfg.status);
       }

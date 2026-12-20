@@ -130,14 +130,20 @@
     }
   }
 
+  function capitalize(s) {
+    if (!s) return '';
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
+
   function formatStatusMeta(state) {
     var parts = [];
     if (state.key && state.key.total > 0) {
       parts.push('Key ' + state.key.slot + '/' + state.key.total);
-      parts.push(state.key.provider);
+      parts.push(capitalize(state.key.provider));
       parts.push(String(state.key.health || 'ok').toUpperCase());
     } else if (state.key && state.key.provider) {
-      parts.push(state.key.provider);
+      parts.push('Key -/-');
+      parts.push(capitalize(state.key.provider));
       parts.push(String(state.key.health || 'ok').toUpperCase());
     }
     if (typeof state.lastLatencyMs === 'number') {

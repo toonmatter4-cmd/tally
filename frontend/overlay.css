@@ -81,8 +81,7 @@ body {
   background: linear-gradient(90deg, var(--ok), var(--warn) 78%, var(--bad));
 }
 
-#quit,
-#debug-meeting {
+#quit {
   border: 0;
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.12);
@@ -96,7 +95,6 @@ body {
 }
 
 #quit:hover { background: var(--bad); }
-#debug-meeting:hover { background: rgba(255, 255, 255, 0.25); }
 
 #card {
   padding: 10px 12px;
