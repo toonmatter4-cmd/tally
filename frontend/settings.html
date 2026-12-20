@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>tally Settings</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="settings.css" />
+  </head>
+  <body>
+    <header class="top">
+      <div>
+        <h1>tally Settings</h1>
+        <p class="focus-hint">Opening Settings takes keyboard focus; do not open it during a slideshow.</p>
+      </div>
+      <button id="close-btn" type="button" class="secondary">Close</button>
+    </header>
+
+    <nav class="tabs" role="tablist">
+      <button type="button" class="tab active" data-tab="hotkeys">Hotkeys</button>
+      <button type="button" class="tab" data-tab="display">Display</button>
+      <button type="button" class="tab" data-tab="audio">Audio</button>
+      <button type="button" class="tab" data-tab="about">About</button>
+    </nav>
+
+    <main>
+      <section id="tab-hotkeys" class="panel">
+        <p class="note">Click any shortcut box and press the key combination you want. Ctrl+Alt combos act as AltGr on some keyboard layouts.</p>
+        <div id="hotkey-list"></div>
+        <p id="hotkey-msg" class="msg" hidden></p>
+        <div class="actions">
+          <button id="reset-hotkeys" type="button" class="secondary">Reset defaults</button>
+        </div>
+      </section>
+
+      <section id="tab-display" class="panel" hidden>
+        <div class="field">
+          <label for="font-size">Font size (<span id="font-size-val">16</span> px)
+            <span class="info" data-tip="Text size for answers on the overlay. Larger text is easier to read while speaking.">i</span>
+          </label>
+          <input id="font-size" type="range" min="10" max="28" step="1" value="16" />
+        </div>
+        <div class="field">
+          <label for="opacity">Background opacity (<span id="opacity-val">70</span>%)
+            <span class="info" data-tip="How solid the dark glass background looks behind answers.">i</span>
+          </label>
+          <input id="opacity" type="range" min="25" max="100" step="5" value="70" />
+        </div>
+        <div class="field checkbox-row">
+          <label for="follow-cursor">
+            <input id="follow-cursor" type="checkbox" />
+            Follow the cursor's screen
+            <span class="info" data-tip="Saved for multi-monitor setups; keeps the overlay near whichever monitor holds your mouse.">i</span>
+          </label>
+        </div>
+        <div class="actions">
+          <button id="reset-position" type="button" class="secondary" data-tip="Moves the overlay back near the top-right corner of your main screen.">Reset position</button>
+          <button id="reset-display" type="button" class="secondary">Reset defaults</button>
+        </div>
+        <p id="display-msg" class="msg ok" hidden></p>
+      </section>
+
+      <section id="tab-audio" class="panel" hidden>
+        <div class="field">
+          <label for="buffer-secs">Rolling buffer length (<span id="buffer-secs-val">45</span> s)
+            <span class="info" data-tip="Seconds of recent system audio kept in memory when Meeting mode is on (applied in Phase 4).">i</span>
+          </label>
+          <input id="buffer-secs" type="range" min="15" max="120" step="5" value="45" />
+        </div>
+        <div class="field">
+          <label>Live audio level
+            <span class="info" data-tip="Moves while Meeting mode is on (Ctrl+Alt+M) and any audio is playing on your computer.">i</span>
+          </label>
+          <div class="meter"><i id="audio-level"></i></div>
+          <p id="audio-state-note" class="note">Turn on Meeting mode (Ctrl+Alt+M) to see live playback levels.</p>
+        </div>
+        <div class="actions">
+          <button id="reset-audio" type="button" class="secondary">Reset defaults</button>
+        </div>
+        <p id="audio-msg" class="msg ok" hidden></p>
+      </section>
+
+      <section id="tab-about" class="panel" hidden>
+        <dl class="about-grid">
+          <dt>Version</dt><dd id="about-version">-</dd>
+          <dt>License</dt><dd>MIT</dd>
+          <dt>Capture protection</dt><dd id="about-affinity">-</dd>
+          <dt>Focus hint</dt><dd>Opening Settings takes keyboard focus; do not open it during a slideshow.</dd>
+          <dt>Phase 1 note</dt><dd id="about-limitation">-</dd>
+        </dl>
+      </section>
+    </main>
+
+    <script src="shared/hotkey-accel.js"></script>
+    <script src="shared/tooltips.js"></script>
+    <script src="settings.js"></script>
+  </body>
+</html>

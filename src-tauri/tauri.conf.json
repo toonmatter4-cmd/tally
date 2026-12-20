@@ -25,6 +25,22 @@
         "focusable": false,
         "contentProtected": true,
         "visible": true
+      },
+      {
+        "label": "settings",
+        "title": "tally Settings",
+        "url": "settings.html",
+        "width": 620,
+        "height": 540,
+        "resizable": true,
+        "decorations": true,
+        "transparent": false,
+        "alwaysOnTop": false,
+        "skipTaskbar": true,
+        "focus": false,
+        "focusable": true,
+        "contentProtected": true,
+        "visible": false
       }
     ],
     "security": {

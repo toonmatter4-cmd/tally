@@ -47,6 +47,25 @@ impl HotkeyAction {
         Self::Quit,
     ];
 
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Meeting => "meeting",
+            Self::Listen => "listen",
+            Self::See => "see",
+            Self::Retry => "retry",
+            Self::Cancel => "cancel",
+            Self::Panic => "panic",
+            Self::ToggleOverlay => "toggleOverlay",
+            Self::NextProfile => "nextProfile",
+            Self::Settings => "settings",
+            Self::Quit => "quit",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.id() == id)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Meeting => "Meeting mode",
@@ -196,7 +215,89 @@ impl Default for HotkeyState {
     }
 }
 
-/// Registers all default hotkeys at startup. Reports any failed action once in the overlay and
+/// Registers a binding map with the OS using `tauri-plugin-global-shortcut`.
+struct TauriRegistrar<'a> {
+    app: &'a AppHandle,
+}
+
+impl ShortcutRegistrar for TauriRegistrar<'_> {
+    fn register(&mut self, _action: HotkeyAction, combo: &str) -> Result<(), String> {
+        let normalized = normalize_combo(combo);
+        let shortcut = Shortcut::from_str(&normalized).map_err(|e| e.to_string())?;
+        self.app
+            .global_shortcut()
+            .register(shortcut)
+            .map_err(|e| e.to_string())
+    }
+
+    fn unregister(&mut self, combo: &str) {
+        let normalized = normalize_combo(combo);
+        if let Ok(shortcut) = Shortcut::from_str(&normalized) {
+            let _ = self.app.global_shortcut().unregister(shortcut);
+        }
+    }
+}
+
+/// Validates, tests with Windows, updates `HotkeyState`, and persists the new combo.
+pub fn rebind_action(app: &AppHandle, action: HotkeyAction, new_combo: &str) -> Result<(), String> {
+    let hk_state = app.state::<Arc<HotkeyState>>();
+    let mut bindings = crate::diag::lock(&hk_state.bindings).clone();
+    let old_combo = bindings.get(&action).cloned();
+    let mut reg = TauriRegistrar { app };
+    try_rebind(&mut reg, &mut bindings, action, new_combo)?;
+
+    {
+        let mut map = crate::diag::lock(&hk_state.shortcut_map);
+        if let Some(old) = old_combo {
+            if let Ok(old_sc) = Shortcut::from_str(&normalize_combo(&old)) {
+                map.remove(&old_sc);
+            }
+        }
+        if let Ok(new_sc) = Shortcut::from_str(&normalize_combo(new_combo)) {
+            map.insert(new_sc, action);
+        }
+    }
+    *crate::diag::lock(&hk_state.bindings) = bindings.clone();
+
+    let s_state = app.state::<Arc<crate::settings_store::SettingsState>>();
+    let saved = {
+        let mut s = crate::diag::lock(&s_state.settings);
+        s.set_hotkey(action, new_combo.trim().to_string());
+        s.clone()
+    };
+    crate::settings_store::save_to(&s_state.path, &saved)
+}
+
+/// Resets all hotkeys to spec defaults, re-registers them with Windows, and persists them.
+pub fn reset_all_to_defaults(app: &AppHandle) -> Result<(), String> {
+    let hk_state = app.state::<Arc<HotkeyState>>();
+    let old_shortcuts: Vec<Shortcut> = crate::diag::lock(&hk_state.shortcut_map)
+        .keys()
+        .copied()
+        .collect();
+    for sc in old_shortcuts {
+        let _ = app.global_shortcut().unregister(sc);
+    }
+    crate::diag::lock(&hk_state.shortcut_map).clear();
+    let defaults = default_bindings();
+    *crate::diag::lock(&hk_state.bindings) = defaults.clone();
+
+    let s_state = app.state::<Arc<crate::settings_store::SettingsState>>();
+    let saved = {
+        let mut s = crate::diag::lock(&s_state.settings);
+        for (a, c) in &defaults {
+            s.set_hotkey(*a, c.clone());
+        }
+        s.clone()
+    };
+    crate::settings_store::save_to(&s_state.path, &saved)?;
+
+    let controller = Arc::clone(&app.state::<Arc<OperationController>>());
+    register_all(app, &controller);
+    Ok(())
+}
+
+/// Registers all configured hotkeys at startup. Reports any failed action once in the overlay and
 /// keeps the app running.
 pub fn register_all(app: &AppHandle, controller: &Arc<OperationController>) {
     let state = app.state::<Arc<HotkeyState>>();
@@ -316,7 +417,7 @@ fn dispatch_action(
             log_hotkey_latency(action, pressed_at);
         }
         HotkeyAction::Settings => {
-            controller.report_system_message("Settings arrives in Phase 1E.".to_string());
+            crate::overlay::toggle_settings_window(app);
             log_hotkey_latency(action, pressed_at);
         }
         HotkeyAction::Quit => {

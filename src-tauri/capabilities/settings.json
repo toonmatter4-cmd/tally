@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "settings",
+  "description": "Least-privilege permissions for the Settings window.",
+  "windows": ["settings"],
+  "permissions": ["core:default"]
+}

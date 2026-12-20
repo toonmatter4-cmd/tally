@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow};
 
 const LABEL: &str = "overlay";
+pub const SETTINGS_LABEL: &str = "settings";
 /// How often the click-through loop runs (about 40 times a second).
 const TICK: Duration = Duration::from_millis(25);
 /// How often the lightweight audio level / buffer event is sent while Meeting mode is on.
@@ -180,6 +181,47 @@ fn place_top_right(window: &WebviewWindow) {
     let x = origin.x + width - own - MARGIN_PX;
     let y = origin.y + MARGIN_PX;
     let _ = window.set_position(PhysicalPosition::new(x, y));
+}
+
+pub fn reset_overlay_position(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(LABEL) {
+        place_top_right(&window);
+    }
+}
+
+/// Applies capture protection (`WDA_EXCLUDEFROMCAPTURE`) and `WS_EX_TOOLWINDOW` to the Settings
+/// window while keeping it **focusable** (clears `WS_EX_NOACTIVATE`) and **not click-through**.
+pub fn harden_settings_window(window: &WebviewWindow) -> u32 {
+    let _ = window.set_content_protected(true);
+    let _ = window.set_focusable(true);
+    let _ = window.set_skip_taskbar(true);
+    let _ = window.set_ignore_cursor_events(false);
+    win32::harden_focusable_tool_window(window)
+}
+
+pub fn toggle_settings_window(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(SETTINGS_LABEL) else {
+        return;
+    };
+    if window.is_visible().unwrap_or(false) {
+        let _ = window.hide();
+    } else {
+        let _ = harden_settings_window(&window);
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+pub fn hide_settings_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(SETTINGS_LABEL) {
+        let _ = window.hide();
+    }
+}
+
+pub fn settings_protection_affinity(app: &AppHandle) -> u32 {
+    app.get_webview_window(SETTINGS_LABEL)
+        .and_then(|w| win32::read_style(&w).ok().map(|s| s.affinity))
+        .unwrap_or(0)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -441,6 +483,31 @@ mod win32 {
         });
     }
 
+    /// For the Settings window: sets `WS_EX_TOOLWINDOW` and `WDA_EXCLUDEFROMCAPTURE`, while
+    /// explicitly clearing `WS_EX_NOACTIVATE` and `WS_EX_TRANSPARENT` so keyboard input works.
+    pub fn harden_focusable_tool_window(window: &WebviewWindow) -> u32 {
+        let Ok(hwnd) = window.hwnd() else {
+            return 0;
+        };
+        let mut affinity = 0u32;
+        // SAFETY: `hwnd` is a live window handle owned by this process.
+        unsafe {
+            let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let wanted = (current | WS_EX_TOOLWINDOW.0 as isize)
+                & !(WS_EX_NOACTIVATE.0 as isize | WS_EX_TRANSPARENT.0 as isize);
+            if wanted != current {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, wanted);
+            }
+            if GetWindowDisplayAffinity(hwnd, &mut affinity).is_ok()
+                && affinity != WDA_EXCLUDEFROMCAPTURE.0
+                && SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok()
+            {
+                affinity = WDA_EXCLUDEFROMCAPTURE.0;
+            }
+        }
+        affinity
+    }
+
     pub fn read_style(window: &WebviewWindow) -> Result<StyleReport, String> {
         let hwnd = window.hwnd().map_err(|e| e.to_string())?;
         let mut affinity = 0u32;
@@ -480,6 +547,10 @@ mod win32 {
     }
 
     pub fn reapply_tool_window(_window: &WebviewWindow) {}
+
+    pub fn harden_focusable_tool_window(_window: &WebviewWindow) -> u32 {
+        0
+    }
 
     pub fn read_style(_window: &WebviewWindow) -> Result<StyleReport, String> {
         Err("window styles are only read on Windows".to_string())

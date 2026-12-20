@@ -1,5 +1,7 @@
 :root {
-  --glass: rgba(18, 22, 30, 0.72);
+  --glass-opacity: 0.7;
+  --glass: rgba(18, 22, 30, var(--glass-opacity));
+  --answer-font-size: 16px;
   --line: rgba(255, 255, 255, 0.14);
   --text: #eef2f7;
   --muted: #a3b0c2;
@@ -99,7 +101,7 @@ body {
 #card {
   padding: 10px 12px;
   user-select: text;
-  font-size: 16px;
+  font-size: var(--answer-font-size);
   max-height: 460px;
   overflow-y: auto;
 }

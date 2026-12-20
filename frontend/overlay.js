@@ -187,10 +187,29 @@
     renderDiag(event.payload);
   });
 
+  function applyDisplay(display) {
+    if (!display) return;
+    if (typeof display.fontSizePx === 'number') {
+      document.documentElement.style.setProperty('--answer-font-size', display.fontSizePx + 'px');
+    }
+    if (typeof display.opacityPercent === 'number') {
+      var a = Math.max(0.25, Math.min(1, display.opacityPercent / 100));
+      document.documentElement.style.setProperty('--glass-opacity', String(a));
+    }
+    reportRects();
+  }
+
+  listen('display_changed', function (event) {
+    applyDisplay(event.payload);
+  });
+
   invoke('get_overlay_config')
     .then(function (cfg) {
       debugDiag = Boolean(cfg && cfg.debugDiag);
       $('diag-panel').hidden = !debugDiag;
+      if (cfg && cfg.display) {
+        applyDisplay(cfg.display);
+      }
       if (cfg && cfg.status) {
         S.applyStatus(state, cfg.status);
       }
