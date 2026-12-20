@@ -302,7 +302,7 @@ fn dispatch_action(
             log_hotkey_latency(action, pressed_at);
         }
         HotkeyAction::Panic => {
-            controller.report_system_message("Panic arrives in Phase 1D.".to_string());
+            crate::panic::trigger_panic(controller);
             log_hotkey_latency(action, pressed_at);
         }
         HotkeyAction::ToggleOverlay => {

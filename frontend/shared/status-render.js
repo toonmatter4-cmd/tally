@@ -9,6 +9,7 @@
       bufferSec: 0,
       level: 0,
       opId: 0,
+      minOpId: 0,
       op: 'idle',
       opSince: 0,
       profile: 'Default',
@@ -23,11 +24,17 @@
     };
   }
 
+  function isStaleOp(state, opId) {
+    if (opId === 0) return false;
+    if (opId <= state.minOpId) return true;
+    return state.opId !== 0 && opId < state.opId;
+  }
+
   function applyStatus(state, payload) {
     if (!payload) return false;
     var nextOpId = typeof payload.opId === 'number' ? payload.opId : 0;
-    // Drop stale status events from an older operation.
-    if (nextOpId !== 0 && state.opId !== 0 && nextOpId < state.opId) {
+    // Drop stale status events from an older or pre-Panic operation.
+    if (isStaleOp(state, nextOpId)) {
       return false;
     }
     state.meeting = payload.meeting || 'off';
@@ -47,7 +54,7 @@
 
   function applyHeard(state, event) {
     if (!event || typeof event.opId !== 'number') return false;
-    if (state.opId !== 0 && event.opId < state.opId) return false;
+    if (isStaleOp(state, event.opId)) return false;
     state.opId = event.opId;
     state.heard = event.text || '';
     return true;
@@ -55,7 +62,7 @@
 
   function applyAnswerDelta(state, event) {
     if (!event || typeof event.opId !== 'number') return false;
-    if (state.opId !== 0 && event.opId < state.opId) return false;
+    if (isStaleOp(state, event.opId)) return false;
     if (event.opId > state.opId) {
       state.opId = event.opId;
       state.answer = '';
@@ -68,7 +75,7 @@
 
   function applyAnswerDone(state, event) {
     if (!event || typeof event.opId !== 'number') return false;
-    if (state.opId !== 0 && event.opId < state.opId) return false;
+    if (isStaleOp(state, event.opId)) return false;
     state.opId = event.opId;
     state.sources = Array.isArray(event.sources) ? event.sources.slice() : [];
     state.tags = Array.isArray(event.tags) ? event.tags.slice() : [];
@@ -76,6 +83,10 @@
   }
 
   function applyClear(state) {
+    // Remember the cleared opId so late in-flight events from before Panic are dropped forever.
+    if (state.opId > state.minOpId) {
+      state.minOpId = state.opId;
+    }
     state.meeting = 'off';
     state.bufferSec = 0;
     state.level = 0;

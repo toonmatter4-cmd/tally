@@ -2,10 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 //! tally: private on-screen meeting copilot overlay.
-//! Phase 1C: global hotkeys, validation, conflict handling, fake Listen/See/Retry/Cancel.
+//! Phase 1D: Panic (Ctrl+Alt+Z) end to end.
 //!
 //! Limitation (Phase 1): Until Phase 4, capture keeps running in memory while Meeting mode is OFF;
-//! Panic does not wipe the buffer.
+//! Panic does not wipe the real audio buffer.
 
 // Phase 1 dead-code checklist (remaining `#[allow(dead_code)]` attributes):
 // - status.rs / operation.rs / defaults.rs (display, profiles) / pipeline.rs: removed in 1B–1D
@@ -20,6 +20,7 @@ mod hit_test;
 mod hotkeys;
 mod operation;
 mod overlay;
+mod panic;
 mod pipeline;
 mod status;
 

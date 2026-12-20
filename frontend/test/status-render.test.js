@@ -99,4 +99,15 @@ test('clear wipes answer, heard, sources, tags, message, and meeting state on Pa
   assert.equal(s.message, null);
   assert.equal(s.lastLatencyMs, null);
   assert.equal(S.shouldShowCard(s), false);
+
+  // Late in-flight events from opId 3 (before Panic) must still be dropped after clear.
+  assert.equal(S.applyStatus(s, { meeting: 'buffering', opId: 3, op: 'streaming' }), false);
+  assert.equal(S.applyHeard(s, { opId: 3, text: 'LATE' }), false);
+  assert.equal(S.applyAnswerDelta(s, { opId: 3, delta: 'LATE' }), false);
+  assert.equal(S.applyAnswerDone(s, { opId: 3, sources: ['bad.com'], tags: [] }), false);
+  assert.equal(s.answer, '');
+
+  // A brand-new operation after Panic (opId 4) is accepted normally.
+  assert.equal(S.applyAnswerDelta(s, { opId: 4, delta: 'FRESH' }), true);
+  assert.equal(s.answer, 'FRESH');
 });
