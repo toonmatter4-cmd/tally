@@ -9,26 +9,42 @@
   <body>
     <main id="root">
       <div id="pill" class="glass" data-interactive data-tauri-drag-region>
-        <span id="pill-dot" class="dot" data-tauri-drag-region></span>
-        <span class="title" data-tauri-drag-region>tally &middot; Phase 0 spikes</span>
+        <span id="pill-dot" class="dot off" data-tauri-drag-region></span>
+        <span id="meeting-label" class="meeting" data-tauri-drag-region>OFF</span>
+        <div class="meter-thin" aria-label="Audio level" data-tauri-drag-region>
+          <i id="level"></i>
+        </div>
+        <button id="debug-meeting" type="button" title="TEMPORARY 1B debug toggle (TALLY_DEBUG_DIAG=1)" hidden>M</button>
         <button id="quit" type="button" title="Quit tally">&times;</button>
       </div>
 
-      <section id="panel" class="glass" data-interactive>
-        <h2>Audio spike (WASAPI loopback)</h2>
-        <div class="meter" aria-label="Level"><i id="level"></i></div>
+      <section id="card" class="glass" data-interactive hidden>
+        <div id="op-row">
+          <span id="op-label"></span>
+        </div>
+        <p id="op-message" class="message" hidden></p>
+        <div id="heard-wrap" hidden>
+          <button id="heard-toggle" type="button">Heard &#9656;</button>
+          <p id="heard-text" hidden></p>
+        </div>
+        <div id="answer" hidden></div>
+        <div id="tags" hidden></div>
+        <div id="meta" hidden></div>
+      </section>
+
+      <section id="diag-panel" class="glass" data-interactive hidden>
+        <h2>Audio spike (debug)</h2>
         <dl>
           <dt>State</dt><dd id="a-state">-</dd>
           <dt>Device</dt><dd id="a-device">-</dd>
           <dt>Format</dt><dd id="a-format">-</dd>
           <dt>Buffer</dt><dd id="a-buffer">-</dd>
-          <dt>Packets / silence added</dt><dd id="a-packets">-</dd>
-          <dt>Since last audio</dt><dd id="a-since">-</dd>
-          <dt>Device changes / recoveries</dt><dd id="a-changes">-</dd>
-          <dt>Last audio error</dt><dd id="a-error">-</dd>
+          <dt>Packets / silence</dt><dd id="a-packets">-</dd>
+          <dt>Since audio</dt><dd id="a-since">-</dd>
+          <dt>Changes / recov</dt><dd id="a-changes">-</dd>
+          <dt>Last error</dt><dd id="a-error">-</dd>
         </dl>
-
-        <h2>Overlay checks</h2>
+        <h2>Overlay checks (debug)</h2>
         <dl>
           <dt>Hidden from capture</dt><dd id="o-protected">-</dd>
           <dt>Never takes focus</dt><dd id="o-noactivate">-</dd>
@@ -37,14 +53,14 @@
           <dt>Click-through now</dt><dd id="h-ignoring">-</dd>
           <dt>Mode switches</dt><dd id="h-toggles">-</dd>
           <dt>Interactive areas</dt><dd id="h-rects">-</dd>
-          <dt>Loop time avg / max</dt><dd id="h-tick">-</dd>
-          <dt>Loop errors / restarts</dt><dd id="h-errors">-</dd>
+          <dt>Loop avg / max</dt><dd id="h-tick">-</dd>
+          <dt>Loop err / restart</dt><dd id="h-errors">-</dd>
           <dt>Last loop error</dt><dd id="h-last">-</dd>
         </dl>
-        <p class="hint">Everything below this panel is click-through. Click a window behind it.</p>
       </section>
     </main>
     <script src="shared/geometry.js"></script>
+    <script src="shared/status-render.js"></script>
     <script src="overlay.js"></script>
   </body>
 </html>

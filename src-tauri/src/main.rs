@@ -1,12 +1,11 @@
 // Hide the console window in release builds (keep it in debug builds so logs are visible).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! tally, Phase 0: two risk spikes.
+//! tally: private on-screen meeting copilot overlay.
+//! Phase 1B: production overlay, status events, debug diag switch (`TALLY_DEBUG_DIAG=1`).
 //!
-//! (a) A transparent, content-protected, non-focus overlay with automatic click-through.
-//! (b) WASAPI loopback capture of system playback with a live level meter.
-//!
-//! Nothing here calls an AI provider yet.
+//! Limitation (Phase 1): Until Phase 4, capture keeps running in memory while Meeting mode is OFF;
+//! Panic does not wipe the buffer.
 
 // Phase 1 dead-code checklist (remaining `#[allow(dead_code)]` attributes):
 // - status.rs / operation.rs / defaults.rs (display, profiles) / pipeline.rs: removed in 1B–1D
@@ -26,8 +25,19 @@ mod status;
 
 use diag::{lock, Shared};
 use hit_test::Rect;
+use operation::OperationController;
+use overlay::TauriSink;
+use serde::Serialize;
+use status::StatusPayload;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OverlayConfig {
+    debug_diag: bool,
+    status: StatusPayload,
+}
 
 /// The page reports where its interactive elements are (physical pixels, relative to the window).
 #[tauri::command]
@@ -35,7 +45,29 @@ fn set_interactive_rects(state: tauri::State<'_, Arc<Shared>>, rects: Vec<Rect>)
     *lock(&state.rects) = rects;
 }
 
-/// The overlay's quit button.
+/// Returns initial overlay configuration and the current Rust-owned status.
+#[tauri::command]
+fn get_overlay_config(controller: tauri::State<'_, Arc<OperationController>>) -> OverlayConfig {
+    OverlayConfig {
+        debug_diag: overlay::debug_diag_enabled(),
+        status: controller.status(),
+    }
+}
+
+/// TEMPORARY (1B only; replaced by Ctrl+Alt+M in 1C): toggles the logical Meeting mode gate.
+/// Refuses to run unless `TALLY_DEBUG_DIAG=1` is set.
+#[tauri::command]
+fn debug_toggle_meeting(
+    controller: tauri::State<'_, Arc<OperationController>>,
+) -> Result<(), String> {
+    if !overlay::debug_diag_enabled() {
+        return Err("available only with TALLY_DEBUG_DIAG=1".to_string());
+    }
+    let _ = controller.toggle_meeting_mode();
+    Ok(())
+}
+
+/// The overlay's quit button (safety exit if hotkeys fail).
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
@@ -53,9 +85,19 @@ fn main() {
 
     let result = tauri::Builder::default()
         .manage(shared)
-        .invoke_handler(tauri::generate_handler![set_interactive_rects, quit_app])
+        .invoke_handler(tauri::generate_handler![
+            set_interactive_rects,
+            get_overlay_config,
+            debug_toggle_meeting,
+            quit_app
+        ])
         .setup(move |app| {
-            overlay::start(app.handle().clone(), Arc::clone(&for_setup))?;
+            let sink = Arc::new(TauriSink::new(app.handle().clone(), Arc::clone(&for_setup)));
+            let rt = tauri::async_runtime::handle().inner().clone();
+            let controller = Arc::new(OperationController::new(sink, rt));
+            use tauri::Manager;
+            app.manage(Arc::clone(&controller));
+            overlay::start(app.handle().clone(), Arc::clone(&for_setup), controller)?;
             Ok(())
         })
         .run(tauri::generate_context!());

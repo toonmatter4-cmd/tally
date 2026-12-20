@@ -206,14 +206,16 @@ pub fn effective_timeout(step: Duration, deadline: Instant) -> Option<Duration> 
 pub struct OperationController {
     state: Mutex<ControllerState>,
     sink: Arc<dyn StatusSink>,
+    runtime: tokio::runtime::Handle,
 }
 
 #[allow(dead_code)]
 impl OperationController {
-    pub fn new(sink: Arc<dyn StatusSink>) -> Self {
+    pub fn new(sink: Arc<dyn StatusSink>, runtime: tokio::runtime::Handle) -> Self {
         Self {
             state: Mutex::new(ControllerState::default()),
             sink,
+            runtime,
         }
     }
 
@@ -306,18 +308,24 @@ impl OperationController {
         self.sink.emit_status(payload);
     }
 
+    /// Surfaces a non-fatal system/supervisor message (such as a hit-test loop restart) in
+    /// `status.message` without disturbing an active operation.
+    pub fn report_system_message(&self, msg: String) {
+        let payload = {
+            let mut s = lock(&self.state);
+            if s.current_op.is_none() {
+                s.message = Some(msg);
+            }
+            s.status_payload()
+        };
+        self.sink.emit_status(payload);
+    }
+
     /// Spawns a private watchdog tied to `handle`'s `op_id`, `epoch`, `deadline`, and
     /// `watchdog_done`. Always called inside `start_listen`, `start_see`, and `retry_last`.
     fn spawn_watchdog(self: &Arc<Self>, handle: OpHandle, watchdog_done: CancellationToken) {
-        let Ok(rt) = tokio::runtime::Handle::try_current() else {
-            tracing::warn!(
-                op_id = handle.op_id,
-                "no tokio runtime; deadline watchdog not armed"
-            );
-            return;
-        };
         let ctrl = Arc::clone(self);
-        rt.spawn(async move {
+        self.runtime.spawn(async move {
             tokio::select! {
                 () = watchdog_done.cancelled() => {}
                 () = handle.token.cancelled() => {}
@@ -330,7 +338,10 @@ impl OperationController {
 
     /// Starts a new Listen operation. Rejects with `MeetingModeOff` or `Busy` as required by spec.
     pub fn start_listen(self: &Arc<Self>, audio_snapshot: Vec<u8>) -> Result<OpHandle, TallyError> {
-        let started = Instant::now();
+        let started = {
+            let _guard = self.runtime.enter();
+            Instant::now()
+        };
         let (res, payload) = {
             let mut s = lock(&self.state);
             if s.meeting == MeetingState::Off {
@@ -369,7 +380,10 @@ impl OperationController {
 
     /// Starts a new See operation. Rejects with `Busy` if another operation is running.
     pub fn start_see(self: &Arc<Self>, screenshot_bytes: Vec<u8>) -> Result<OpHandle, TallyError> {
-        let started = Instant::now();
+        let started = {
+            let _guard = self.runtime.enter();
+            Instant::now()
+        };
         let (res, payload) = {
             let mut s = lock(&self.state);
             if s.current_op.is_some() {
@@ -406,7 +420,10 @@ impl OperationController {
     /// Atomic Retry Last (spec section 4): cancels any active op, keeps the EXACT same `input_id`
     /// and stored input, starts a fresh `op_id` with a fresh token and 90 s deadline.
     pub fn retry_last(self: &Arc<Self>) -> Result<(OpHandle, LastInput), TallyError> {
-        let started = Instant::now();
+        let started = {
+            let _guard = self.runtime.enter();
+            Instant::now()
+        };
         let (res, payload) = {
             let mut s = lock(&self.state);
             let res = if let Some(last) = s.last_input.clone() {

@@ -1,11 +1,13 @@
 :root {
-  --glass: rgba(18, 22, 30, 0.78);
-  --line: rgba(255, 255, 255, 0.12);
-  --text: #e8edf4;
-  --muted: #9aa6b6;
+  --glass: rgba(18, 22, 30, 0.72);
+  --line: rgba(255, 255, 255, 0.14);
+  --text: #eef2f7;
+  --muted: #a3b0c2;
   --ok: #6ee7b7;
   --warn: #fbbf24;
+  --info: #7dd3fc;
   --bad: #f87171;
+  --off: #8a94a6;
 }
 
 html,
@@ -15,7 +17,7 @@ body {
   overflow: hidden;
   background: transparent;
   color: var(--text);
-  font: 13px/1.35 "Segoe UI", system-ui, sans-serif;
+  font: 14px/1.35 "Segoe UI", system-ui, sans-serif;
   user-select: none;
 }
 
@@ -26,87 +28,153 @@ body {
   padding: 8px;
   box-sizing: border-box;
   width: 100%;
-  height: 100%;
 }
 
 .glass {
   background: var(--glass);
   border: 1px solid var(--line);
   border-radius: 12px;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
 }
 
 #pill {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 10px;
+  padding: 6px 8px 6px 10px;
   cursor: grab;
 }
 
-#pill .title {
-  flex: 1;
-  font-weight: 600;
-}
-
 .dot {
-  width: 10px;
-  height: 10px;
+  width: 9px;
+  height: 9px;
+  flex: none;
   border-radius: 50%;
-  background: var(--muted);
+  background: var(--off);
 }
 
 .dot.ok { background: var(--ok); }
 .dot.warn { background: var(--warn); }
 .dot.bad { background: var(--bad); }
+.dot.off { background: var(--off); }
 
-#quit {
+.meeting {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.meter-thin {
+  flex: 1;
+  height: 5px;
+  min-width: 48px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.meter-thin i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: linear-gradient(90deg, var(--ok), var(--warn) 78%, var(--bad));
+}
+
+#quit,
+#debug-meeting {
   border: 0;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.12);
   color: var(--text);
-  font-size: 16px;
+  font-size: 14px;
   line-height: 1;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
+  flex: none;
   cursor: pointer;
 }
 
 #quit:hover { background: var(--bad); }
+#debug-meeting:hover { background: rgba(255, 255, 255, 0.25); }
 
-#panel {
-  padding: 10px 12px 12px;
+#card {
+  padding: 10px 12px;
+  user-select: text;
+  font-size: 16px;
+  max-height: 460px;
+  overflow-y: auto;
+}
+
+#op-label {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+#op-label.ok { color: var(--ok); }
+#op-label.warn { color: var(--warn); }
+#op-label.info { color: var(--info); }
+#op-label.bad { color: var(--bad); }
+#op-label.muted { color: var(--muted); }
+
+.message {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--warn);
+}
+
+#heard-wrap { margin-top: 6px; }
+#heard-toggle {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+#heard-text {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+#answer {
+  margin-top: 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+#tags {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--info);
+}
+
+#meta {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+#diag-panel {
+  padding: 8px 10px 10px;
+  font-size: 12px;
   user-select: text;
 }
 
 h2 {
-  margin: 4px 0 6px;
-  font-size: 11px;
+  margin: 4px 0 4px;
+  font-size: 10px;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--muted);
 }
 
-.meter {
-  height: 10px;
-  margin: 0 0 8px;
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.1);
-  overflow: hidden;
-}
-
-.meter i {
-  display: block;
-  height: 100%;
-  width: 0;
-  background: linear-gradient(90deg, var(--ok), var(--warn) 75%, var(--bad));
-}
-
 dl {
   display: grid;
-  grid-template-columns: 11.5em 1fr;
-  gap: 2px 8px;
-  margin: 0 0 8px;
+  grid-template-columns: 11em 1fr;
+  gap: 2px 6px;
+  margin: 0 0 6px;
 }
 
 dt { color: var(--muted); }
@@ -115,8 +183,6 @@ dd.ok { color: var(--ok); }
 dd.bad { color: var(--bad); }
 dd.warn { color: var(--warn); }
 
-.hint {
-  margin: 4px 0 0;
-  color: var(--muted);
-  font-size: 12px;
+[hidden] {
+  display: none !important;
 }

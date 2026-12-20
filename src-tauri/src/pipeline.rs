@@ -191,7 +191,10 @@ mod tests {
 
     fn make_ctrl() -> (Arc<OperationController>, Arc<RecordingSink>) {
         let sink = RecordingSink::arc();
-        let ctrl = Arc::new(OperationController::new(sink.clone()));
+        let ctrl = Arc::new(OperationController::new(
+            sink.clone(),
+            tokio::runtime::Handle::current(),
+        ));
         ctrl.set_meeting_state(MeetingState::Buffering, 12, 0.3);
         (ctrl, sink)
     }
@@ -211,7 +214,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn listen_when_meeting_mode_off_errors() {
         let sink = RecordingSink::arc();
-        let ctrl = Arc::new(OperationController::new(sink));
+        let ctrl = Arc::new(OperationController::new(
+            sink,
+            tokio::runtime::Handle::current(),
+        ));
         let err = ctrl.start_listen(vec![1]).unwrap_err();
         assert_eq!(err, TallyError::MeetingModeOff);
         assert_eq!(
@@ -514,7 +520,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn fresh_retry_with_nothing_stored_sets_message() {
         let sink = RecordingSink::arc();
-        let ctrl = Arc::new(OperationController::new(sink));
+        let ctrl = Arc::new(OperationController::new(
+            sink,
+            tokio::runtime::Handle::current(),
+        ));
         assert_eq!(ctrl.retry_last().unwrap_err(), TallyError::NothingToRetry);
         assert_eq!(ctrl.status().message.as_deref(), Some("Nothing to retry."));
     }
@@ -695,5 +704,24 @@ mod tests {
             .filter(|s| s.message.as_deref() == Some("Timed out. Press Ctrl+Alt+R to retry."))
             .count();
         assert_eq!(timeouts, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn watchdog_arms_when_start_listen_called_from_std_thread() {
+        let (ctrl, _) = make_ctrl();
+        let for_thread = Arc::clone(&ctrl);
+        // Plain OS thread: has NO current Tokio runtime.
+        let h = std::thread::spawn(move || for_thread.start_listen(vec![1]).unwrap())
+            .join()
+            .unwrap();
+        tokio::time::advance(Duration::from_secs(91)).await;
+        tokio::task::yield_now().await;
+
+        assert!(h.token.is_cancelled());
+        assert_eq!(ctrl.status().op, OpState::Error);
+        assert_eq!(
+            ctrl.status().message.as_deref(),
+            Some("Timed out. Press Ctrl+Alt+R to retry.")
+        );
     }
 }

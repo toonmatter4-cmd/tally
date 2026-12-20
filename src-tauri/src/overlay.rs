@@ -1,8 +1,16 @@
-//! Overlay window (Phase 0 spike): protection flags, style read-back, the click-through loop and
-//! the diagnostics events that the overlay page displays.
+//! Overlay window: protection flags, style read-back, supervised click-through loop,
+//! `reset_overlay_state()`, `TauriSink` for `OperationController`, and optional debug diagnostics
+//! enabled only when `TALLY_DEBUG_DIAG=1`.
+//!
+//! Limitation (Phase 1): Until Phase 4, capture keeps running in memory while Meeting mode is OFF;
+//! Panic does not wipe the buffer. Sleep/wake detection is also deferred to Phase 4.
 
 use crate::diag::{lock, Shared};
 use crate::hit_test::{decide_interactive, has_see_through_gap};
+use crate::operation::OperationController;
+use crate::status::{
+    AnswerDeltaEvent, AnswerDoneEvent, HeardEvent, MeetingState, StatusPayload, StatusSink,
+};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::thread;
@@ -12,6 +20,8 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow};
 const LABEL: &str = "overlay";
 /// How often the click-through loop runs (about 40 times a second).
 const TICK: Duration = Duration::from_millis(25);
+/// How often the lightweight audio level / buffer event is sent while Meeting mode is on.
+const LEVEL_EVERY: Duration = Duration::from_millis(100);
 const DIAG_EVERY: Duration = Duration::from_millis(200);
 const LOG_EVERY: Duration = Duration::from_secs(5);
 const MARGIN_PX: i32 = 24;
@@ -19,16 +29,85 @@ const MARGIN_PX: i32 = 24;
 /// The affinity value Windows uses for "exclude from capture".
 const AFFINITY_EXCLUDE_FROM_CAPTURE: u32 = 17;
 
-pub fn start(app: AppHandle, shared: Arc<Shared>) -> Result<(), String> {
+/// True when `TALLY_DEBUG_DIAG=1` is set in the environment.
+pub fn debug_diag_enabled() -> bool {
+    std::env::var("TALLY_DEBUG_DIAG").as_deref() == Ok("1")
+}
+
+/// Event sink backed by Tauri events targeting the overlay window.
+pub struct TauriSink {
+    app: AppHandle,
+    shared: Arc<Shared>,
+}
+
+impl TauriSink {
+    pub fn new(app: AppHandle, shared: Arc<Shared>) -> Self {
+        Self { app, shared }
+    }
+}
+
+impl StatusSink for TauriSink {
+    fn emit_status(&self, status: StatusPayload) {
+        let _ = self.app.emit("status", status);
+    }
+
+    fn emit_heard(&self, event: HeardEvent) {
+        let _ = self.app.emit("heard", event);
+    }
+
+    fn emit_answer_delta(&self, event: AnswerDeltaEvent) {
+        let _ = self.app.emit("answer_delta", event);
+    }
+
+    fn emit_answer_done(&self, event: AnswerDoneEvent) {
+        let _ = self.app.emit("answer_done", event);
+    }
+
+    fn emit_clear(&self, epoch: u64) {
+        let _ = self.app.emit("clear", epoch);
+    }
+
+    fn set_overlay_visible(&self, visible: bool) {
+        if let Some(window) = self.app.get_webview_window(LABEL) {
+            if visible {
+                let _ = window.show();
+                reset_overlay_state(&window, &self.shared);
+                apply_flags(&window, &self.shared);
+            } else {
+                reset_overlay_state(&window, &self.shared);
+                let _ = window.hide();
+            }
+        }
+    }
+}
+
+pub fn start(
+    app: AppHandle,
+    shared: Arc<Shared>,
+    controller: Arc<OperationController>,
+) -> Result<(), String> {
     let window = app
         .get_webview_window(LABEL)
         .ok_or_else(|| "overlay window not found".to_string())?;
     apply_flags(&window, &shared);
+    reset_overlay_state(&window, &shared);
     place_top_right(&window);
-    spawn_hit_test(window.clone(), Arc::clone(&shared));
+    spawn_hit_test(window.clone(), Arc::clone(&shared), Arc::clone(&controller));
     crate::audio::loopback::spawn(Arc::clone(&shared));
-    spawn_diag_emitter(app, window, shared);
+    spawn_status_bridge(app, window, shared, controller);
     Ok(())
+}
+
+/// Resets click-through back to the default clickable state. Called at app start and on every
+/// overlay show/hide (spec section 3). Sleep/wake detection is deferred to Phase 4.
+pub fn reset_overlay_state(window: &WebviewWindow, shared: &Shared) {
+    if let Err(e) = window.set_ignore_cursor_events(false) {
+        record_error(shared, format!("reset ignore_cursor_events: {e}"));
+    } else {
+        win32::reapply_tool_window(window);
+    }
+    let mut h = lock(&shared.hit);
+    h.ignoring = false;
 }
 
 fn es<E: std::fmt::Display>(e: E) -> String {
@@ -47,7 +126,6 @@ fn apply_flags(window: &WebviewWindow, shared: &Shared) {
     note("non-focusable", window.set_focusable(false));
     note("skip taskbar", window.set_skip_taskbar(true));
     note("always on top", window.set_always_on_top(true));
-    // Start interactive; the hit-test loop takes over from here.
     note("accept mouse", window.set_ignore_cursor_events(false));
 
     let forced = win32::harden(window, &mut errors);
@@ -105,29 +183,36 @@ fn place_top_right(window: &WebviewWindow) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Click-through loop
+// Supervised click-through loop
 // ---------------------------------------------------------------------------------------------
 
-fn spawn_hit_test(window: WebviewWindow, shared: Arc<Shared>) {
+fn spawn_hit_test(
+    window: WebviewWindow,
+    shared: Arc<Shared>,
+    controller: Arc<OperationController>,
+) {
     let for_thread = Arc::clone(&shared);
     let builder = thread::Builder::new().name("tally-hit-test".to_string());
     let spawned = builder.spawn(move || loop {
         let outcome = catch_unwind(AssertUnwindSafe(|| hit_loop(&window, &for_thread)));
-        // hit_loop never returns normally, so getting here means it panicked. Fail safe: make the
-        // overlay clickable again, count the restart and start over.
+        // hit_loop never returns normally, so reaching here means it panicked or stopped.
         let _ = outcome;
-        let _ = window.set_ignore_cursor_events(false);
+        reset_overlay_state(&window, &for_thread);
         {
             let mut h = lock(&for_thread.hit);
+            h.running = false;
             h.restarts += 1;
             h.ignoring = false;
-            h.last_error = "hit-test loop panicked; restarted".to_string();
+            h.last_error = "hit-test loop stopped; restarted".to_string();
         }
+        tracing::error!("hit-test loop stopped unexpectedly; restarted");
+        controller.report_system_message("Click-through loop restarted.".to_string());
         thread::sleep(Duration::from_millis(500));
     });
     if let Err(e) = spawned {
         tracing::error!("could not start the hit-test thread: {e}");
         let mut h = lock(&shared.hit);
+        h.running = false;
         h.last_error = format!("could not start: {e}");
     }
 }
@@ -160,6 +245,7 @@ fn hit_loop(window: &WebviewWindow, shared: &Shared) {
                 // Fail-safe: never stay stuck in click-through when something goes wrong.
                 if !interactive && window.set_ignore_cursor_events(false).is_ok() {
                     interactive = true;
+                    win32::reapply_tool_window(window);
                 }
                 record_error(shared, e);
             }
@@ -208,29 +294,71 @@ fn record_error(shared: &Shared, message: String) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Diagnostics events
+// Status / level bridge + optional debug diagnostics
 // ---------------------------------------------------------------------------------------------
 
-fn spawn_diag_emitter(app: AppHandle, window: WebviewWindow, shared: Arc<Shared>) {
-    let builder = thread::Builder::new().name("tally-diag".to_string());
+fn spawn_status_bridge(
+    app: AppHandle,
+    window: WebviewWindow,
+    shared: Arc<Shared>,
+    controller: Arc<OperationController>,
+) {
+    let diag_on = debug_diag_enabled();
+    let builder = thread::Builder::new().name("tally-status".to_string());
     let spawned = builder.spawn(move || {
+        let mut last_diag = Instant::now();
         let mut last_log = Instant::now();
+        let mut last_meeting_sent = controller.status().meeting;
         loop {
-            thread::sleep(DIAG_EVERY);
-            refresh_overlay_diag(&window, &shared);
-            let snapshot = shared.snapshot();
-            let _ = app.emit("diag", snapshot.clone());
-            if last_log.elapsed() >= LOG_EVERY {
-                last_log = Instant::now();
-                tracing::info!(
-                    "diag {}",
-                    serde_json::to_string(&snapshot).unwrap_or_default()
-                );
+            thread::sleep(LEVEL_EVERY);
+            // Logical Meeting-mode gate: only mirror audio readings when Meeting mode is ON.
+            // Until Phase 4, capture keeps running in memory while Meeting mode is OFF; Panic
+            // does not wipe the buffer.
+            let current = controller.status().meeting;
+            if current != MeetingState::Off {
+                let (audio_state, level, buffer_sec) = {
+                    let a = lock(&shared.audio);
+                    (a.state.clone(), a.level, a.buffer_seconds.round() as u32)
+                };
+                let next_meeting = match audio_state.as_str() {
+                    "capturing" => MeetingState::Buffering,
+                    "starting" | "recovering" => MeetingState::Starting,
+                    _ => MeetingState::DeviceLost,
+                };
+                if next_meeting != last_meeting_sent {
+                    last_meeting_sent = next_meeting;
+                    controller.set_meeting_state(next_meeting, buffer_sec, level);
+                } else {
+                    let _ = app.emit(
+                        "level",
+                        serde_json::json!({
+                            "meeting": next_meeting,
+                            "bufferSec": buffer_sec,
+                            "level": level,
+                        }),
+                    );
+                }
+            } else {
+                last_meeting_sent = MeetingState::Off;
+            }
+
+            if diag_on && last_diag.elapsed() >= DIAG_EVERY {
+                last_diag = Instant::now();
+                refresh_overlay_diag(&window, &shared);
+                let snapshot = shared.snapshot();
+                let _ = app.emit("diag", snapshot.clone());
+                if last_log.elapsed() >= LOG_EVERY {
+                    last_log = Instant::now();
+                    tracing::info!(
+                        "diag {}",
+                        serde_json::to_string(&snapshot).unwrap_or_default()
+                    );
+                }
             }
         }
     });
     if let Err(e) = spawned {
-        tracing::error!("could not start the diagnostics thread: {e}");
+        tracing::error!("could not start the status bridge thread: {e}");
     }
 }
 
