@@ -8,10 +8,21 @@
 //!
 //! Nothing here calls an AI provider yet.
 
+// Phase 1 dead-code checklist (remaining `#[allow(dead_code)]` attributes):
+// - status.rs / operation.rs / defaults.rs (display, profiles) / pipeline.rs: removed in 1B–1D
+// - defaults.rs (hotkeys) / errors.rs (HotkeyConflict): removed in 1C
+// - defaults.rs (buffer limits): removed in 1E (Settings Audio tab)
+// - defaults.rs (step timeouts) / errors.rs (provider variants): removed in Phase 2
+// Audit all remaining `#[allow(dead_code)]` at the end of Phase 1 (sub-step 1F).
 mod audio;
+mod defaults;
 mod diag;
+mod errors;
 mod hit_test;
+mod operation;
 mod overlay;
+mod pipeline;
+mod status;
 
 use diag::{lock, Shared};
 use hit_test::Rect;

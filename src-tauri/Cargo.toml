@@ -15,6 +15,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["sync", "time", "rt-multi-thread", "macros"] }
+tokio-util = "0.7.20"
+
+[dev-dependencies]
+tokio = { version = "1.54.2", features = ["test-util"] }
 
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.28"

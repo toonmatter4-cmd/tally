@@ -1,0 +1,628 @@
+//! Serialized operation controller (spec section 4).
+//!
+//! Owns `opId`, `epoch`, `CancellationToken`, the 90 s deadline, `LastInput`, and all displayed
+//! operation state behind one mutex so two hotkeys can never race. Every emit and state write is
+//! guarded by `is_current(handle)`. Logs carry IDs and lengths only — never transcript or answer
+//! text.
+//!
+//! Limitation (Phase 1): Until Phase 4, capture keeps running in memory while Meeting mode is OFF;
+//! Panic does not wipe the buffer.
+
+use crate::defaults::{MIN_ATTEMPT_REMAINING, OPERATION_DEADLINE, PLACEHOLDER_PROFILES};
+use crate::diag::lock;
+use crate::errors::TallyError;
+use crate::status::{
+    now_millis, AnswerDeltaEvent, AnswerDoneEvent, HeardEvent, KeyStatus, MeetingState, OpState,
+    StatusPayload, StatusSink,
+};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum OpKind {
+    Listen,
+    See,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum InputData {
+    /// Raw audio snapshot bytes (in Phase 1, a small fake placeholder).
+    AudioSnapshot(Vec<u8>),
+    /// Upgraded transcript produced from the audio snapshot.
+    Transcript(String),
+    /// Screenshot bytes (in Phase 1, a small fake placeholder).
+    Screenshot(Vec<u8>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct LastInput {
+    pub input_id: u64,
+    pub kind: OpKind,
+    pub data: InputData,
+}
+
+/// Handle passed to a running operation task.
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub struct OpHandle {
+    pub op_id: u64,
+    pub epoch: u64,
+    pub input_id: u64,
+    pub kind: OpKind,
+    pub token: CancellationToken,
+    pub deadline: Instant,
+    pub started_at: Instant,
+}
+
+struct ActiveOp {
+    op_id: u64,
+    epoch: u64,
+    input_id: u64,
+    token: CancellationToken,
+}
+
+struct ControllerState {
+    epoch: u64,
+    next_op_id: u64,
+    next_input_id: u64,
+    current_op: Option<ActiveOp>,
+    last_input: Option<LastInput>,
+    meeting: MeetingState,
+    buffer_sec: u32,
+    level: f32,
+    op_state: OpState,
+    op_since: u64,
+    displayed_op_id: u64,
+    displayed_heard: Option<String>,
+    displayed_answer: String,
+    displayed_sources: Vec<String>,
+    displayed_tags: Vec<String>,
+    last_latency_ms: Option<u64>,
+    message: Option<String>,
+    profile_idx: usize,
+    key: KeyStatus,
+    overlay_visible: bool,
+}
+
+impl Default for ControllerState {
+    fn default() -> Self {
+        Self {
+            epoch: 0,
+            next_op_id: 0,
+            next_input_id: 0,
+            current_op: None,
+            last_input: None,
+            meeting: MeetingState::Off,
+            buffer_sec: 0,
+            level: 0.0,
+            op_state: OpState::Idle,
+            op_since: 0,
+            displayed_op_id: 0,
+            displayed_heard: None,
+            displayed_answer: String::new(),
+            displayed_sources: Vec::new(),
+            displayed_tags: Vec::new(),
+            last_latency_ms: None,
+            message: None,
+            profile_idx: 0,
+            key: KeyStatus::default(),
+            overlay_visible: true,
+        }
+    }
+}
+
+impl ControllerState {
+    fn is_current(&self, handle: &OpHandle) -> bool {
+        if handle.epoch != self.epoch || handle.token.is_cancelled() {
+            return false;
+        }
+        matches!(
+            &self.current_op,
+            Some(active)
+                if active.op_id == handle.op_id
+                    && active.epoch == handle.epoch
+                    && active.input_id == handle.input_id
+        )
+    }
+
+    fn active_profile_name(&self) -> String {
+        PLACEHOLDER_PROFILES
+            .get(self.profile_idx % PLACEHOLDER_PROFILES.len())
+            .copied()
+            .unwrap_or("Default")
+            .to_string()
+    }
+
+    fn status_payload(&self) -> StatusPayload {
+        StatusPayload {
+            meeting: self.meeting,
+            buffer_sec: self.buffer_sec,
+            level: self.level,
+            op_id: self.displayed_op_id,
+            op: self.op_state,
+            op_since: self.op_since,
+            profile: self.active_profile_name(),
+            key: self.key.clone(),
+            last_latency_ms: self.last_latency_ms,
+            message: self.message.clone(),
+        }
+    }
+
+    fn allocate_op(&mut self, kind: OpKind, input_id: u64, now: Instant) -> OpHandle {
+        self.next_op_id += 1;
+        let op_id = self.next_op_id;
+        let token = CancellationToken::new();
+        let deadline = now + OPERATION_DEADLINE;
+        self.current_op = Some(ActiveOp {
+            op_id,
+            epoch: self.epoch,
+            input_id,
+            token: token.clone(),
+        });
+        self.displayed_op_id = op_id;
+        self.op_state = OpState::Capturing;
+        self.op_since = now_millis();
+        self.message = None;
+        OpHandle {
+            op_id,
+            epoch: self.epoch,
+            input_id,
+            kind,
+            token,
+            deadline,
+            started_at: now,
+        }
+    }
+}
+
+/// Computes `min(step, remaining)`. Returns `None` if less than `MIN_ATTEMPT_REMAINING` remains.
+#[allow(dead_code)]
+pub fn effective_timeout(step: Duration, deadline: Instant) -> Option<Duration> {
+    let now = Instant::now();
+    let remaining = deadline.saturating_duration_since(now);
+    if remaining < MIN_ATTEMPT_REMAINING {
+        return None;
+    }
+    Some(step.min(remaining))
+}
+
+#[allow(dead_code)]
+pub struct OperationController {
+    state: Mutex<ControllerState>,
+    sink: Arc<dyn StatusSink>,
+}
+
+#[allow(dead_code)]
+impl OperationController {
+    pub fn new(sink: Arc<dyn StatusSink>) -> Self {
+        Self {
+            state: Mutex::new(ControllerState::default()),
+            sink,
+        }
+    }
+
+    pub fn status(&self) -> StatusPayload {
+        lock(&self.state).status_payload()
+    }
+
+    pub fn epoch(&self) -> u64 {
+        lock(&self.state).epoch
+    }
+
+    pub fn last_input(&self) -> Option<LastInput> {
+        lock(&self.state).last_input.clone()
+    }
+
+    pub fn displayed_answer(&self) -> String {
+        lock(&self.state).displayed_answer.clone()
+    }
+
+    pub fn displayed_heard(&self) -> Option<String> {
+        lock(&self.state).displayed_heard.clone()
+    }
+
+    pub fn displayed_sources(&self) -> Vec<String> {
+        lock(&self.state).displayed_sources.clone()
+    }
+
+    pub fn overlay_visible(&self) -> bool {
+        lock(&self.state).overlay_visible
+    }
+
+    pub fn set_meeting_state(&self, meeting: MeetingState, buffer_sec: u32, level: f32) {
+        let payload = {
+            let mut s = lock(&self.state);
+            s.meeting = meeting;
+            if meeting == MeetingState::Off {
+                s.buffer_sec = 0;
+                s.level = 0.0;
+            } else {
+                s.buffer_sec = buffer_sec;
+                s.level = level;
+            }
+            s.status_payload()
+        };
+        tracing::info!(meeting = ?meeting, "meeting state changed");
+        self.sink.emit_status(payload);
+    }
+
+    pub fn toggle_meeting_mode(&self) -> MeetingState {
+        let (next, payload) = {
+            let mut s = lock(&self.state);
+            let next = match s.meeting {
+                MeetingState::Off => MeetingState::Buffering,
+                MeetingState::Starting | MeetingState::Buffering | MeetingState::DeviceLost => {
+                    MeetingState::Off
+                }
+            };
+            s.meeting = next;
+            if next == MeetingState::Off {
+                // Until Phase 4, capture keeps running in memory while Meeting mode is OFF;
+                // Panic does not wipe the buffer.
+                s.buffer_sec = 0;
+                s.level = 0.0;
+            }
+            (next, s.status_payload())
+        };
+        tracing::info!(meeting = ?next, "meeting mode toggled");
+        self.sink.emit_status(payload);
+        next
+    }
+
+    pub fn cycle_profile(&self) -> String {
+        let (name, payload) = {
+            let mut s = lock(&self.state);
+            s.profile_idx = (s.profile_idx + 1) % PLACEHOLDER_PROFILES.len();
+            (s.active_profile_name(), s.status_payload())
+        };
+        tracing::info!(profile = %name, "profile cycled");
+        self.sink.emit_status(payload);
+        name
+    }
+
+    pub fn set_overlay_visible(&self, visible: bool) {
+        let payload = {
+            let mut s = lock(&self.state);
+            s.overlay_visible = visible;
+            s.status_payload()
+        };
+        self.sink.set_overlay_visible(visible);
+        self.sink.emit_status(payload);
+    }
+
+    /// Starts a new Listen operation. Rejects with `MeetingModeOff` or `Busy` as required by spec.
+    pub fn start_listen(&self, audio_snapshot: Vec<u8>) -> Result<OpHandle, TallyError> {
+        let started = Instant::now();
+        let (res, payload) = {
+            let mut s = lock(&self.state);
+            if s.meeting == MeetingState::Off {
+                s.message = Some(TallyError::MeetingModeOff.user_message());
+                (Err(TallyError::MeetingModeOff), s.status_payload())
+            } else if s.current_op.is_some() {
+                s.message = Some(TallyError::Busy.user_message());
+                (Err(TallyError::Busy), s.status_payload())
+            } else {
+                s.next_input_id += 1;
+                let input_id = s.next_input_id;
+                s.last_input = Some(LastInput {
+                    input_id,
+                    kind: OpKind::Listen,
+                    data: InputData::AudioSnapshot(audio_snapshot),
+                });
+                let handle = s.allocate_op(OpKind::Listen, input_id, started);
+                (Ok(handle), s.status_payload())
+            }
+        };
+        self.sink.emit_status(payload);
+        if let Ok(ref h) = res {
+            tracing::info!(
+                op_id = h.op_id,
+                input_id = h.input_id,
+                kind = "listen",
+                "operation started"
+            );
+        }
+        res
+    }
+
+    /// Starts a new See operation. Rejects with `Busy` if another operation is running.
+    pub fn start_see(&self, screenshot_bytes: Vec<u8>) -> Result<OpHandle, TallyError> {
+        let started = Instant::now();
+        let (res, payload) = {
+            let mut s = lock(&self.state);
+            if s.current_op.is_some() {
+                s.message = Some(TallyError::Busy.user_message());
+                (Err(TallyError::Busy), s.status_payload())
+            } else {
+                s.next_input_id += 1;
+                let input_id = s.next_input_id;
+                s.last_input = Some(LastInput {
+                    input_id,
+                    kind: OpKind::See,
+                    data: InputData::Screenshot(screenshot_bytes),
+                });
+                let handle = s.allocate_op(OpKind::See, input_id, started);
+                (Ok(handle), s.status_payload())
+            }
+        };
+        self.sink.emit_status(payload);
+        if let Ok(ref h) = res {
+            tracing::info!(
+                op_id = h.op_id,
+                input_id = h.input_id,
+                kind = "see",
+                "operation started"
+            );
+        }
+        res
+    }
+
+    /// Atomic Retry Last (spec section 4): cancels any active op, keeps the EXACT same `input_id`
+    /// and stored input, starts a fresh `op_id` with a fresh token and 90 s deadline.
+    pub fn retry_last(&self) -> Result<(OpHandle, LastInput), TallyError> {
+        let started = Instant::now();
+        let (res, payload) = {
+            let mut s = lock(&self.state);
+            let res = if let Some(last) = s.last_input.clone() {
+                if let Some(active) = s.current_op.take() {
+                    tracing::info!(op_id = active.op_id, "operation cancelled by retry");
+                    active.token.cancel();
+                }
+                let handle = s.allocate_op(last.kind, last.input_id, started);
+                Ok((handle, last))
+            } else {
+                s.message = Some(TallyError::NothingToRetry.user_message());
+                Err(TallyError::NothingToRetry)
+            };
+            (res, s.status_payload())
+        };
+        self.sink.emit_status(payload);
+        if let Ok((ref h, _)) = res {
+            tracing::info!(op_id = h.op_id, input_id = h.input_id, "operation retried");
+        }
+        res
+    }
+
+    /// Aborts any running operation without changing Meeting mode or `last_input`.
+    /// Never shows an error message.
+    pub fn cancel(&self) {
+        let (cancelled_id, payload) = {
+            let mut s = lock(&self.state);
+            let id = s.current_op.take().map(|active| {
+                active.token.cancel();
+                active.op_id
+            });
+            s.op_state = OpState::Idle;
+            s.message = None;
+            (id, s.status_payload())
+        };
+        if let Some(op_id) = cancelled_id {
+            tracing::info!(op_id, "operation cancelled");
+        }
+        self.sink.emit_status(payload);
+    }
+
+    /// Atomic Panic (spec section 4), in exact order:
+    /// (1) bump epoch; (2) cancel active op & clear `current_op`; (3) emit immediate clear;
+    /// (4) wipe `last_input` and displayed answer/heard/sources; (5) stop Meeting mode logically;
+    /// (6) hide overlay; (7) emit new status.
+    ///
+    /// Limitation (Phase 1): Until Phase 4, capture keeps running in memory while Meeting mode is
+    /// OFF; Panic does not wipe the buffer.
+    pub fn panic(&self) {
+        let (epoch, cancelled_id, payload) = {
+            let mut s = lock(&self.state);
+            // (1) bump epoch
+            s.epoch += 1;
+            let epoch = s.epoch;
+            // (2) cancel current op and clear current_op
+            let cancelled_id = s.current_op.take().map(|active| {
+                active.token.cancel();
+                active.op_id
+            });
+            // (4) wipe last input and last answer
+            s.last_input = None;
+            s.displayed_heard = None;
+            s.displayed_answer.clear();
+            s.displayed_sources.clear();
+            s.displayed_tags.clear();
+            s.displayed_op_id = 0;
+            s.last_latency_ms = None;
+            s.op_state = OpState::Idle;
+            s.message = None;
+            // (5) stop Meeting mode logically (Phase 4 adds real audio stop & buffer wipe)
+            s.meeting = MeetingState::Off;
+            s.buffer_sec = 0;
+            s.level = 0.0;
+            // (6) mark overlay hidden
+            s.overlay_visible = false;
+            (epoch, cancelled_id, s.status_payload())
+        };
+        tracing::info!(epoch, cancelled_op_id = ?cancelled_id, "panic executed");
+        // (3) immediate clear event to overlay
+        self.sink.emit_clear(epoch);
+        // (6) hide overlay
+        self.sink.set_overlay_visible(false);
+        // (7) emit new status
+        self.sink.emit_status(payload);
+    }
+
+    pub fn try_set_stage(&self, handle: &OpHandle, stage: OpState) -> bool {
+        let payload = {
+            let mut s = lock(&self.state);
+            if !s.is_current(handle) {
+                drop_stale(handle);
+                return false;
+            }
+            s.op_state = stage;
+            s.op_since = now_millis();
+            s.status_payload()
+        };
+        self.sink.emit_status(payload);
+        true
+    }
+
+    /// Upgrades stored `AudioSnapshot` to `Transcript` only if `handle` is still current AND
+    /// `last_input.input_id == handle.input_id`.
+    pub fn try_upgrade_audio_to_transcript(&self, handle: &OpHandle, transcript: String) -> bool {
+        let len = transcript.len();
+        let ok = {
+            let mut s = lock(&self.state);
+            if !s.is_current(handle) {
+                drop_stale(handle);
+                return false;
+            }
+            if let Some(ref mut last) = s.last_input {
+                if last.input_id == handle.input_id && last.kind == OpKind::Listen {
+                    last.data = InputData::Transcript(transcript);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if ok {
+            tracing::info!(
+                op_id = handle.op_id,
+                input_id = handle.input_id,
+                transcript_len = len,
+                "stored input upgraded to transcript"
+            );
+        }
+        ok
+    }
+
+    pub fn try_emit_heard(&self, handle: &OpHandle, text: String) -> bool {
+        let len = text.len();
+        let ok = {
+            let mut s = lock(&self.state);
+            if !s.is_current(handle) {
+                drop_stale(handle);
+                return false;
+            }
+            s.displayed_heard = Some(text.clone());
+            true
+        };
+        if ok {
+            tracing::info!(op_id = handle.op_id, heard_len = len, "heard line emitted");
+            self.sink.emit_heard(HeardEvent {
+                op_id: handle.op_id,
+                text,
+            });
+        }
+        ok
+    }
+
+    pub fn try_append_answer_delta(&self, handle: &OpHandle, delta: String) -> bool {
+        let (ok, payload) = {
+            let mut s = lock(&self.state);
+            if !s.is_current(handle) {
+                drop_stale(handle);
+                return false;
+            }
+            if s.displayed_op_id != handle.op_id || s.op_state != OpState::Streaming {
+                s.displayed_answer.clear();
+                s.displayed_sources.clear();
+                s.displayed_tags.clear();
+                s.op_state = OpState::Streaming;
+                s.op_since = now_millis();
+            }
+            s.displayed_answer.push_str(&delta);
+            (true, s.status_payload())
+        };
+        if ok {
+            self.sink.emit_status(payload);
+            self.sink.emit_answer_delta(AnswerDeltaEvent {
+                op_id: handle.op_id,
+                delta,
+            });
+        }
+        ok
+    }
+
+    pub fn try_finish(&self, handle: &OpHandle, sources: Vec<String>, tags: Vec<String>) -> bool {
+        let (latency_ms, payload) = {
+            let mut s = lock(&self.state);
+            if !s.is_current(handle) {
+                drop_stale(handle);
+                return false;
+            }
+            let latency_ms = u64::try_from(handle.started_at.elapsed().as_millis()).unwrap_or(0);
+            s.current_op = None;
+            s.op_state = OpState::Idle;
+            s.last_latency_ms = Some(latency_ms);
+            s.displayed_sources = sources.clone();
+            s.displayed_tags = tags.clone();
+            s.message = None;
+            (latency_ms, s.status_payload())
+        };
+        tracing::info!(
+            op_id = handle.op_id,
+            latency_ms,
+            source_count = sources.len(),
+            "operation finished"
+        );
+        self.sink.emit_answer_done(AnswerDoneEvent {
+            op_id: handle.op_id,
+            sources,
+            tags,
+        });
+        self.sink.emit_status(payload);
+        true
+    }
+
+    pub fn try_fail(&self, handle: &OpHandle, err: TallyError) -> bool {
+        if err == TallyError::Cancelled {
+            return false;
+        }
+        let msg = err.user_message();
+        let payload = {
+            let mut s = lock(&self.state);
+            if !s.is_current(handle) {
+                drop_stale(handle);
+                return false;
+            }
+            s.current_op = None;
+            s.op_state = OpState::Error;
+            s.message = Some(msg);
+            s.status_payload()
+        };
+        tracing::warn!(op_id = handle.op_id, error = %err, "operation failed");
+        self.sink.emit_status(payload);
+        true
+    }
+
+    /// Fires the cancellation token and reports `TimedOut` if the operation is still current.
+    pub fn try_timeout(&self, handle: &OpHandle) -> bool {
+        let payload = {
+            let mut s = lock(&self.state);
+            if !s.is_current(handle) {
+                drop_stale(handle);
+                return false;
+            }
+            handle.token.cancel();
+            s.current_op = None;
+            s.op_state = OpState::Error;
+            s.message = Some(TallyError::TimedOut.user_message());
+            s.status_payload()
+        };
+        tracing::warn!(op_id = handle.op_id, "operation timed out");
+        self.sink.emit_status(payload);
+        true
+    }
+}
+
+fn drop_stale(handle: &OpHandle) {
+    tracing::debug!(
+        op_id = handle.op_id,
+        epoch = handle.epoch,
+        "dropped stale result"
+    );
+}
