@@ -9,8 +9,13 @@
 use crate::capabilities::{CapabilityRegistry, TaskKind};
 use crate::defaults::MIN_ATTEMPT_REMAINING;
 use crate::errors::TallyError;
-use crate::providers::ProviderId;
+use crate::operation::{effective_timeout, OpHandle, OperationController};
+use crate::providers::gemini::GeminiAdapter;
+use crate::providers::groq::GroqAdapter;
+use crate::providers::{CallContext, ChatRequest, ChatResponse, ProviderError, ProviderId};
+use crate::status::KeyStatus;
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -220,6 +225,174 @@ pub async fn cancellable_backoff(
     }
 }
 
+/// Real async chat execution with failover across `KeyPool` candidates (Groq first, then Gemini),
+/// shared 90 s deadline, 3 s floor, cancellable backoff, and automatic clearing of partial text
+/// before retrying on another slot so nothing is ever duplicated.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_chat_with_failover(
+    controller: &Arc<OperationController>,
+    handle: &OpHandle,
+    pool: &Mutex<KeyPool>,
+    registry: &Mutex<CapabilityRegistry>,
+    groq: &GroqAdapter,
+    gemini: &GeminiAdapter,
+    default_models: &BTreeMap<ProviderId, String>,
+    base_req: &ChatRequest,
+    step_timeout: Duration,
+    backoff_delay: Duration,
+) -> Result<ChatResponse, TallyError> {
+    let task = if base_req.image.is_some() {
+        TaskKind::Vision
+    } else if base_req.enable_browser_search {
+        TaskKind::WebSearch
+    } else {
+        TaskKind::Chat
+    };
+
+    let (candidates, total_slots) = {
+        let p = crate::diag::lock(pool);
+        let r = crate::diag::lock(registry);
+        let total = p.slots.len() as u8;
+        (
+            p.candidates(task, default_models, &r, Instant::now()),
+            total,
+        )
+    };
+    if candidates.is_empty() {
+        return Err(crate::diag::lock(pool).exhausted_error(task, Instant::now()));
+    }
+
+    let mut emitted_partial = false;
+    for (idx, cand) in candidates.into_iter().enumerate() {
+        if handle.token.is_cancelled() {
+            return Err(TallyError::Cancelled);
+        }
+        let Some(timeout) = effective_timeout(step_timeout, handle.deadline) else {
+            return Err(TallyError::TimedOut);
+        };
+        if emitted_partial {
+            let _ = controller.try_clear_partial_for_retry(handle);
+            emitted_partial = false;
+        }
+        let _ = controller.try_set_key_status(
+            handle,
+            KeyStatus {
+                slot: cand.slot,
+                total: total_slots,
+                provider: cand.provider.display_name().to_ascii_lowercase(),
+                health: "ok".to_string(),
+            },
+        );
+
+        let mut req = base_req.clone();
+        req.model = cand.model.clone();
+        let should_stream = req.stream
+            && crate::diag::lock(registry).should_stream(
+                cand.provider,
+                &cand.model,
+                req.enable_browser_search,
+            );
+        let ctx = CallContext {
+            api_key: cand.api_key.clone(),
+            base_url: cand.base_url.clone(),
+            timeout,
+            cancel: handle.token.clone(),
+        };
+
+        let result = if should_stream {
+            let ctrl_ref = controller;
+            let h_ref = handle;
+            let on_delta = |d: &str| {
+                if !d.is_empty() {
+                    emitted_partial = true;
+                    let _ = ctrl_ref.try_append_answer_delta(h_ref, d.to_string());
+                }
+            };
+            match cand.provider {
+                ProviderId::Groq => groq.chat_stream(&ctx, &req, on_delta).await,
+                ProviderId::Gemini => gemini.chat_stream(&ctx, &req, on_delta).await,
+            }
+        } else {
+            match cand.provider {
+                ProviderId::Groq => groq.chat(&ctx, &req).await,
+                ProviderId::Gemini => gemini.chat(&ctx, &req).await,
+            }
+            .inspect(|resp| {
+                if !resp.text.is_empty() {
+                    emitted_partial = true;
+                    let _ = controller.try_append_answer_delta(handle, resp.text.clone());
+                }
+            })
+        };
+
+        match result {
+            Ok(resp) => return Ok(resp),
+            Err(ProviderError::Cancelled) => return Err(TallyError::Cancelled),
+            Err(err @ ProviderError::BadParameter { .. }) => {
+                // Report parameter rejections directly; do NOT mark capability No.
+                return Err(err.to_tally_error(cand.slot, "chat", &cand.model));
+            }
+            Err(ProviderError::TimedOut)
+                if effective_timeout(step_timeout, handle.deadline).is_none() =>
+            {
+                return Err(TallyError::TimedOut);
+            }
+            Err(ProviderError::Unauthorized) => {
+                crate::diag::lock(pool).mark_invalid(cand.slot);
+                let _ = controller.try_set_key_status(
+                    handle,
+                    KeyStatus {
+                        slot: cand.slot,
+                        total: total_slots,
+                        provider: cand.provider.display_name().to_ascii_lowercase(),
+                        health: "invalid".to_string(),
+                    },
+                );
+            }
+            Err(ProviderError::RateLimited { retry_after_secs }) => {
+                crate::diag::lock(pool).mark_rate_limited(
+                    cand.slot,
+                    &cand.model,
+                    retry_after_secs,
+                    Instant::now(),
+                );
+                let _ = controller.try_set_key_status(
+                    handle,
+                    KeyStatus {
+                        slot: cand.slot,
+                        total: total_slots,
+                        provider: cand.provider.display_name().to_ascii_lowercase(),
+                        health: "cooling".to_string(),
+                    },
+                );
+            }
+            Err(ref err) if err.marks_capability_no() => {
+                let _ = crate::diag::lock(registry).record_probe(
+                    cand.provider,
+                    &cand.model,
+                    crate::providers::Capability::Chat,
+                    Err(err),
+                    crate::status::now_millis(),
+                );
+            }
+            Err(_) => {
+                crate::diag::lock(pool).mark_rate_limited(
+                    cand.slot,
+                    &cand.model,
+                    None,
+                    Instant::now(),
+                );
+            }
+        }
+
+        if idx + 1 < total_slots as usize {
+            cancellable_backoff(backoff_delay, handle.deadline, &handle.token).await?;
+        }
+    }
+
+    Err(crate::diag::lock(pool).exhausted_error(task, Instant::now()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -355,5 +528,271 @@ mod tests {
         let short_deadline = Instant::now() + Duration::from_secs(2);
         let res2 = cancellable_backoff(Duration::from_secs(1), short_deadline, &short_token).await;
         assert_eq!(res2, Err(TallyError::TimedOut));
+    }
+
+    #[tokio::test]
+    async fn failover_loop_invalid_slot1_to_slot2_and_groq_to_gemini_and_clears_partial() {
+        use crate::providers::test_servers::{
+            FakeGeminiServer, FakeGroqServer, GeminiMode, GroqMode,
+        };
+        use crate::status::{MeetingState, RecordingSink};
+
+        let groq_bad = FakeGroqServer::start(GroqMode::Unauthorized).await;
+        let groq_good = FakeGroqServer::start(GroqMode::Ok).await;
+        let gem_good = FakeGeminiServer::start(GeminiMode::Ok).await;
+
+        let groq = GroqAdapter::new().unwrap();
+        let gemini = GeminiAdapter::new().unwrap();
+        let sink = RecordingSink::arc();
+        let ctrl = Arc::new(OperationController::new(
+            sink,
+            tokio::runtime::Handle::current(),
+        ));
+        ctrl.set_meeting_state(MeetingState::Buffering, 10, 0.2);
+
+        let mut reg = CapabilityRegistry::seeded();
+        let _ = reg.record_probe(
+            ProviderId::Groq,
+            "openai/gpt-oss-20b",
+            Capability::StreamingChat,
+            Ok(()),
+            1,
+        );
+        let _ = reg.record_probe(
+            ProviderId::Gemini,
+            "test-gemini",
+            Capability::Chat,
+            Ok(()),
+            1,
+        );
+        let _ = reg.record_probe(
+            ProviderId::Gemini,
+            "test-gemini",
+            Capability::StreamingChat,
+            Ok(()),
+            1,
+        );
+        let reg = Mutex::new(reg);
+        let defaults_map = {
+            let mut m = BTreeMap::new();
+            m.insert(ProviderId::Groq, "openai/gpt-oss-20b".to_string());
+            m.insert(ProviderId::Gemini, "test-gemini".to_string());
+            m
+        };
+        let req = ChatRequest {
+            model: "openai/gpt-oss-20b".to_string(),
+            system_prompt: None,
+            user_text: "Hello".to_string(),
+            image: None,
+            stream: true,
+            enable_browser_search: false,
+        };
+
+        // 1) Invalid slot 1 (401) -> fails over to Groq slot 2 (200).
+        let mut p1 = KeyPool::new();
+        p1.upsert_slot(SlotConfig {
+            slot: 1,
+            provider: ProviderId::Groq,
+            enabled: true,
+            api_key: "bad".to_string(),
+            base_url: Some(groq_bad.base_url.clone()),
+            model_overrides: BTreeMap::new(),
+        });
+        p1.upsert_slot(SlotConfig {
+            slot: 2,
+            provider: ProviderId::Groq,
+            enabled: true,
+            api_key: "good".to_string(),
+            base_url: Some(groq_good.base_url.clone()),
+            model_overrides: BTreeMap::new(),
+        });
+        let p1 = Mutex::new(p1);
+        let h1 = ctrl.start_listen(vec![1]).unwrap();
+        let resp1 = run_chat_with_failover(
+            &ctrl,
+            &h1,
+            &p1,
+            &reg,
+            &groq,
+            &gemini,
+            &defaults_map,
+            &req,
+            Duration::from_secs(5),
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp1.text, "- Chunk 1 Chunk 2");
+        assert_eq!(ctrl.status().key.slot, 2);
+        assert_eq!(
+            crate::diag::lock(&p1).slot_health(1, "openai/gpt-oss-20b", Instant::now()),
+            SlotHealth::Invalid
+        );
+        ctrl.try_finish(&h1, vec![], vec![]);
+
+        // 2) Invalid Groq slot 1 -> falls back to Gemini slot 2.
+        let mut p2 = KeyPool::new();
+        p2.upsert_slot(SlotConfig {
+            slot: 1,
+            provider: ProviderId::Groq,
+            enabled: true,
+            api_key: "bad".to_string(),
+            base_url: Some(groq_bad.base_url.clone()),
+            model_overrides: BTreeMap::new(),
+        });
+        p2.upsert_slot(SlotConfig {
+            slot: 2,
+            provider: ProviderId::Gemini,
+            enabled: true,
+            api_key: "gem".to_string(),
+            base_url: Some(gem_good.base_url.clone()),
+            model_overrides: BTreeMap::new(),
+        });
+        let p2 = Mutex::new(p2);
+        let h2 = ctrl.start_listen(vec![2]).unwrap();
+        let resp2 = run_chat_with_failover(
+            &ctrl,
+            &h2,
+            &p2,
+            &reg,
+            &groq,
+            &gemini,
+            &defaults_map,
+            &req,
+            Duration::from_secs(5),
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp2.text, "- Gem 1 Gem 2");
+        assert_eq!(ctrl.status().key.provider, "gemini");
+        ctrl.try_finish(&h2, vec![], vec![]);
+
+        // 3) Partial text from slot 1 (MidStreamDisconnect) is cleared before slot 2 streams.
+        let groq_disc = FakeGroqServer::start(GroqMode::MidStreamDisconnect).await;
+        let mut p3 = KeyPool::new();
+        p3.upsert_slot(SlotConfig {
+            slot: 1,
+            provider: ProviderId::Groq,
+            enabled: true,
+            api_key: "disc".to_string(),
+            base_url: Some(groq_disc.base_url.clone()),
+            model_overrides: BTreeMap::new(),
+        });
+        p3.upsert_slot(SlotConfig {
+            slot: 2,
+            provider: ProviderId::Groq,
+            enabled: true,
+            api_key: "good".to_string(),
+            base_url: Some(groq_good.base_url.clone()),
+            model_overrides: BTreeMap::new(),
+        });
+        let p3 = Mutex::new(p3);
+        let h3 = ctrl.start_listen(vec![3]).unwrap();
+        let resp3 = run_chat_with_failover(
+            &ctrl,
+            &h3,
+            &p3,
+            &reg,
+            &groq,
+            &gemini,
+            &defaults_map,
+            &req,
+            Duration::from_secs(5),
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp3.text, "- Chunk 1 Chunk 2");
+        assert_eq!(ctrl.displayed_answer(), "- Chunk 1 Chunk 2");
+        assert!(!ctrl.displayed_answer().contains("Partial"));
+        ctrl.try_finish(&h3, vec![], vec![]);
+
+        // 4) All keys exhausted (429 retry-after) -> AllKeysExhausted message.
+        let groq_rl = FakeGroqServer::start(GroqMode::RateLimited(40)).await;
+        let mut p4 = KeyPool::new();
+        p4.upsert_slot(SlotConfig {
+            slot: 1,
+            provider: ProviderId::Groq,
+            enabled: true,
+            api_key: "rl".to_string(),
+            base_url: Some(groq_rl.base_url.clone()),
+            model_overrides: BTreeMap::new(),
+        });
+        let p4 = Mutex::new(p4);
+        let h4 = ctrl.start_listen(vec![4]).unwrap();
+        let err4 = run_chat_with_failover(
+            &ctrl,
+            &h4,
+            &p4,
+            &reg,
+            &groq,
+            &gemini,
+            &defaults_map,
+            &req,
+            Duration::from_secs(5),
+            Duration::ZERO,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err4, TallyError::AllKeysExhausted { .. }));
+        assert!(err4.user_message().contains("All keys rate-limited."));
+        ctrl.cancel();
+
+        // 5) Under 3 s left on deadline -> refuses to start any new attempt.
+        let mut h5 = ctrl.start_listen(vec![5]).unwrap();
+        let remaining = h5.deadline.saturating_duration_since(Instant::now());
+        assert!(
+            remaining > Duration::from_secs(85) && remaining <= Duration::from_secs(90),
+            "default operation deadline must be 90 s, got {remaining:?}"
+        );
+        h5.deadline = Instant::now() + Duration::from_secs(2);
+        let err5 = run_chat_with_failover(
+            &ctrl,
+            &h5,
+            &p1,
+            &reg,
+            &groq,
+            &gemini,
+            &defaults_map,
+            &req,
+            Duration::from_secs(5),
+            Duration::ZERO,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err5, TallyError::TimedOut);
+        ctrl.cancel();
+
+        // 6) Slow provider capped by remaining deadline (never hangs past deadline).
+        let groq_slow = FakeGroqServer::start(GroqMode::Slow(Duration::from_secs(5))).await;
+        let mut p6 = KeyPool::new();
+        p6.upsert_slot(SlotConfig {
+            slot: 1,
+            provider: ProviderId::Groq,
+            enabled: true,
+            api_key: "slow".to_string(),
+            base_url: Some(groq_slow.base_url.clone()),
+            model_overrides: BTreeMap::new(),
+        });
+        let p6 = Mutex::new(p6);
+        let mut h6 = ctrl.start_listen(vec![6]).unwrap();
+        h6.deadline = Instant::now() + Duration::from_millis(3200);
+        let err6 = run_chat_with_failover(
+            &ctrl,
+            &h6,
+            &p6,
+            &reg,
+            &groq,
+            &gemini,
+            &defaults_map,
+            &req,
+            Duration::from_secs(30),
+            Duration::ZERO,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err6, TallyError::TimedOut);
+        ctrl.cancel();
     }
 }

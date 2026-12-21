@@ -360,4 +360,121 @@ mod tests {
             Err(ProviderError::Network | ProviderError::TimedOut)
         ));
     }
+
+    #[tokio::test]
+    async fn real_gemini_adapter_all_scenarios_against_fake_server() {
+        use super::super::test_servers::{start_stalling_sse_server, FakeGeminiServer, GeminiMode};
+
+        let server = FakeGeminiServer::start(GeminiMode::Ok).await;
+        let adapter = GeminiAdapter::new().unwrap();
+        let make_ctx = |url: &str, timeout_ms: u64| CallContext {
+            api_key: "test-key".to_string(),
+            base_url: Some(url.to_string()),
+            timeout: std::time::Duration::from_millis(timeout_ms),
+            cancel: tokio_util::sync::CancellationToken::new(),
+        };
+        let req = ChatRequest {
+            model: "test-gemini".to_string(),
+            system_prompt: Some("Short".to_string()),
+            user_text: "Hi".to_string(),
+            image: None,
+            stream: false,
+            enable_browser_search: false,
+        };
+        let ctx = make_ctx(&server.base_url, 2000);
+
+        // Models list strips "models/" prefix
+        assert_eq!(
+            adapter.list_models(&ctx).await.unwrap()[0].id,
+            "test-gemini"
+        );
+
+        // Non-streaming OK (skips thought: true)
+        assert_eq!(adapter.chat(&ctx, &req).await.unwrap().text, "- Gemini OK.");
+
+        // Streaming OK (skips thought: true)
+        let mut chunks = Vec::new();
+        let streamed = adapter
+            .chat_stream(&ctx, &req, |d| chunks.push(d.to_string()))
+            .await
+            .unwrap();
+        assert_eq!(streamed.text, "- Gem 1 Gem 2");
+        assert_eq!(chunks, vec!["- Gem 1 ", "Gem 2"]);
+
+        // Error codes
+        server.set(GeminiMode::Unauthorized);
+        assert_eq!(
+            adapter.chat(&ctx, &req).await.unwrap_err(),
+            ProviderError::Unauthorized
+        );
+        server.set(GeminiMode::RateLimited(15));
+        assert_eq!(
+            adapter.chat(&ctx, &req).await.unwrap_err(),
+            ProviderError::RateLimited {
+                retry_after_secs: Some(15)
+            }
+        );
+        server.set(GeminiMode::RetiredModel);
+        assert_eq!(
+            adapter.chat(&ctx, &req).await.unwrap_err(),
+            ProviderError::ModelRetired {
+                model_id: "test-gemini".to_string()
+            }
+        );
+        server.set(GeminiMode::BadParameter);
+        assert!(matches!(
+            adapter.chat(&ctx, &req).await.unwrap_err(),
+            ProviderError::BadParameter { .. }
+        ));
+        server.set(GeminiMode::CapabilityUnsupported);
+        assert!(matches!(
+            adapter.chat(&ctx, &req).await.unwrap_err(),
+            ProviderError::CapabilityUnsupported { .. }
+        ));
+        server.set(GeminiMode::ServerError);
+        assert_eq!(
+            adapter.chat(&ctx, &req).await.unwrap_err(),
+            ProviderError::ServerError { status: 500 }
+        );
+        server.set(GeminiMode::Redirect);
+        assert_eq!(
+            adapter.list_models(&ctx).await.unwrap_err(),
+            ProviderError::MalformedResponse
+        );
+
+        // Stream stall -> TimedOut & cancel mid-stream -> Cancelled
+        let (stall_url, stop) = start_stalling_sse_server(
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"- Start\"}]}}]}\n\n",
+            std::time::Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(
+            adapter
+                .chat_stream(&make_ctx(&stall_url, 100), &req, |_| {})
+                .await
+                .unwrap_err(),
+            ProviderError::TimedOut
+        );
+        stop.cancel();
+
+        let (stall_url2, stop2) = start_stalling_sse_server(
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"- Start\"}]}}]}\n\n",
+            std::time::Duration::from_secs(5),
+        )
+        .await;
+        let cancel_ctx = make_ctx(&stall_url2, 5000);
+        let tok = cancel_ctx.cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            tok.cancel();
+        });
+        assert_eq!(
+            adapter
+                .chat_stream(&cancel_ctx, &req, |_| {})
+                .await
+                .unwrap_err(),
+            ProviderError::Cancelled
+        );
+        stop2.cancel();
+    }
 }

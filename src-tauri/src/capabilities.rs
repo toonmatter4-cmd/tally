@@ -11,11 +11,228 @@
 //!   - **bad/unsupported parameter `400`** -> NOT recorded as `No` (reported to user!)
 //!   - `429` / `5xx` / timeout / network -> keep old value, report `"couldn't test"`.
 
-use crate::providers::{Capability, ProviderError, ProviderId};
+use crate::providers::gemini::GeminiAdapter;
+use crate::providers::groq::GroqAdapter;
+use crate::providers::{
+    CallContext, Capability, ChatRequest, ImagePart, ProviderError, ProviderId,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+
+/// Minimal valid 1x1 solid red PNG (in memory, never written to disk) for the vision probe.
+const TINY_RED_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+    0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+    0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+    0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+/// Builds a tiny valid 16 kHz mono 16-bit silent WAV (1 second, in memory) for the STT probe.
+pub fn silent_wav_1s() -> Vec<u8> {
+    let sample_rate: u32 = 16_000;
+    let num_samples: u32 = sample_rate;
+    let data_bytes: u32 = num_samples * 2;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes()); // byte rate
+    wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+    wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    wav.resize(44 + data_bytes as usize, 0);
+    wav
+}
+
+pub struct ProbeTarget {
+    pub provider: ProviderId,
+    pub model_id: String,
+    pub task: TaskKind,
+}
+
+/// Runs a `chat` probe (tiny prompt, expects non-empty text) through the real adapter.
+pub async fn probe_chat(
+    groq: &GroqAdapter,
+    gemini: &GeminiAdapter,
+    provider: ProviderId,
+    model_id: &str,
+    ctx: &CallContext,
+) -> Result<(), ProviderError> {
+    let req = ChatRequest {
+        model: model_id.to_string(),
+        system_prompt: None,
+        user_text: "Reply with OK.".to_string(),
+        image: None,
+        stream: false,
+        enable_browser_search: false,
+    };
+    let resp = match provider {
+        ProviderId::Groq => groq.chat(ctx, &req).await?,
+        ProviderId::Gemini => gemini.chat(ctx, &req).await?,
+    };
+    if resp.text.trim().is_empty() {
+        return Err(ProviderError::MalformedResponse);
+    }
+    Ok(())
+}
+
+/// Runs a `vision` probe (1x1 red PNG in memory) through the real adapter.
+pub async fn probe_vision(
+    groq: &GroqAdapter,
+    gemini: &GeminiAdapter,
+    provider: ProviderId,
+    model_id: &str,
+    ctx: &CallContext,
+) -> Result<(), ProviderError> {
+    let req = ChatRequest {
+        model: model_id.to_string(),
+        system_prompt: None,
+        user_text: "What color is this image?".to_string(),
+        image: Some(ImagePart {
+            mime_type: "image/png".to_string(),
+            bytes: TINY_RED_PNG.to_vec(),
+        }),
+        stream: false,
+        enable_browser_search: false,
+    };
+    let resp = match provider {
+        ProviderId::Groq => groq.chat(ctx, &req).await?,
+        ProviderId::Gemini => gemini.chat(ctx, &req).await?,
+    };
+    if resp.text.trim().is_empty() {
+        return Err(ProviderError::MalformedResponse);
+    }
+    Ok(())
+}
+
+/// Runs an `stt` probe (1 s silent WAV in memory) through Groq. Empty transcript counts as OK.
+pub async fn probe_stt(
+    groq: &GroqAdapter,
+    model_id: &str,
+    ctx: &CallContext,
+) -> Result<(), ProviderError> {
+    let _ = groq.transcribe(ctx, model_id, silent_wav_1s()).await?;
+    Ok(())
+}
+
+/// Runs a `streaming_chat` probe through the real adapter.
+pub async fn probe_streaming_chat(
+    groq: &GroqAdapter,
+    gemini: &GeminiAdapter,
+    provider: ProviderId,
+    model_id: &str,
+    ctx: &CallContext,
+) -> Result<(), ProviderError> {
+    let req = ChatRequest {
+        model: model_id.to_string(),
+        system_prompt: None,
+        user_text: "Reply with OK.".to_string(),
+        image: None,
+        stream: true,
+        enable_browser_search: false,
+    };
+    let mut got_any = false;
+    let resp = match provider {
+        ProviderId::Groq => {
+            groq.chat_stream(ctx, &req, |d| {
+                if !d.is_empty() {
+                    got_any = true;
+                }
+            })
+            .await?
+        }
+        ProviderId::Gemini => {
+            gemini
+                .chat_stream(ctx, &req, |d| {
+                    if !d.is_empty() {
+                        got_any = true;
+                    }
+                })
+                .await?
+        }
+    };
+    if !got_any && resp.text.trim().is_empty() {
+        return Err(ProviderError::MalformedResponse);
+    }
+    Ok(())
+}
+
+/// Runs probes for the selected models at first run (spec section 9).
+/// `browser_search` and `streaming_with_browser_search` are intentionally skipped and stay
+/// `Unknown` until Phase 5. Returns any non-fatal warning strings (e.g. parameter rejections).
+pub async fn probe_selected_models(
+    reg: &mut CapabilityRegistry,
+    groq: &GroqAdapter,
+    gemini: &GeminiAdapter,
+    targets: &[ProbeTarget],
+    ctx: &CallContext,
+    now_ms: u64,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    for target in targets {
+        match target.task {
+            TaskKind::Chat => {
+                let r = probe_chat(groq, gemini, target.provider, &target.model_id, ctx).await;
+                if let Err(m) = reg.record_probe(
+                    target.provider,
+                    &target.model_id,
+                    Capability::Chat,
+                    r.as_ref().map(|_| ()),
+                    now_ms,
+                ) {
+                    notes.push(format!("{}: {m}", target.model_id));
+                }
+                let rs = probe_streaming_chat(groq, gemini, target.provider, &target.model_id, ctx)
+                    .await;
+                if let Err(m) = reg.record_probe(
+                    target.provider,
+                    &target.model_id,
+                    Capability::StreamingChat,
+                    rs.as_ref().map(|_| ()),
+                    now_ms,
+                ) {
+                    notes.push(format!("{}: {m}", target.model_id));
+                }
+            }
+            TaskKind::Vision => {
+                let r = probe_vision(groq, gemini, target.provider, &target.model_id, ctx).await;
+                if let Err(m) = reg.record_probe(
+                    target.provider,
+                    &target.model_id,
+                    Capability::Vision,
+                    r.as_ref().map(|_| ()),
+                    now_ms,
+                ) {
+                    notes.push(format!("{}: {m}", target.model_id));
+                }
+            }
+            TaskKind::Stt if target.provider == ProviderId::Groq => {
+                let r = probe_stt(groq, &target.model_id, ctx).await;
+                if let Err(m) = reg.record_probe(
+                    target.provider,
+                    &target.model_id,
+                    Capability::Stt,
+                    r.as_ref().map(|_| ()),
+                    now_ms,
+                ) {
+                    notes.push(format!("{}: {m}", target.model_id));
+                }
+            }
+            TaskKind::Stt | TaskKind::WebSearch => {
+                // WebSearch & streaming_with_browser_search stay Unknown until Phase 5.
+            }
+        }
+    }
+    notes
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -377,5 +594,133 @@ mod tests {
             TriState::Yes
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn real_probe_runners_work_and_leave_browser_search_unknown() {
+        use crate::providers::test_servers::{
+            FakeGeminiServer, FakeGroqServer, GeminiMode, GroqMode,
+        };
+
+        let groq_srv = FakeGroqServer::start(GroqMode::Ok).await;
+        let gem_srv = FakeGeminiServer::start(GeminiMode::Ok).await;
+        let groq = GroqAdapter::new().unwrap();
+        let gemini = GeminiAdapter::new().unwrap();
+        let mut reg = CapabilityRegistry::seeded();
+
+        let groq_ctx = CallContext {
+            api_key: "test".to_string(),
+            base_url: Some(groq_srv.base_url.clone()),
+            timeout: std::time::Duration::from_secs(2),
+            cancel: tokio_util::sync::CancellationToken::new(),
+        };
+        let targets = vec![
+            ProbeTarget {
+                provider: ProviderId::Groq,
+                model_id: "openai/gpt-oss-20b".to_string(),
+                task: TaskKind::Chat,
+            },
+            ProbeTarget {
+                provider: ProviderId::Groq,
+                model_id: "qwen/qwen3.8-27b".to_string(),
+                task: TaskKind::Vision,
+            },
+            ProbeTarget {
+                provider: ProviderId::Groq,
+                model_id: "whisper-large-v3-turbo".to_string(),
+                task: TaskKind::Stt,
+            },
+            ProbeTarget {
+                provider: ProviderId::Groq,
+                model_id: "openai/gpt-oss-20b".to_string(),
+                task: TaskKind::WebSearch,
+            },
+        ];
+        let notes = probe_selected_models(&mut reg, &groq, &gemini, &targets, &groq_ctx, 500).await;
+        assert!(notes.is_empty());
+        assert_eq!(
+            reg.get(
+                ProviderId::Groq,
+                "openai/gpt-oss-20b",
+                Capability::StreamingChat
+            ),
+            TriState::Yes
+        );
+        assert_eq!(
+            reg.get(ProviderId::Groq, "qwen/qwen3.8-27b", Capability::Vision),
+            TriState::Yes
+        );
+        assert_eq!(
+            reg.get(ProviderId::Groq, "whisper-large-v3-turbo", Capability::Stt),
+            TriState::Yes
+        );
+        // Must remain Unknown until Phase 5!
+        assert_eq!(
+            reg.get(
+                ProviderId::Groq,
+                "openai/gpt-oss-20b",
+                Capability::BrowserSearch
+            ),
+            TriState::Unknown
+        );
+        assert_eq!(
+            reg.get(
+                ProviderId::Groq,
+                "openai/gpt-oss-20b",
+                Capability::StreamingWithBrowserSearch
+            ),
+            TriState::Unknown
+        );
+
+        // Gemini probe works too.
+        let gem_ctx = CallContext {
+            api_key: "test".to_string(),
+            base_url: Some(gem_srv.base_url.clone()),
+            timeout: std::time::Duration::from_secs(2),
+            cancel: tokio_util::sync::CancellationToken::new(),
+        };
+        let gem_notes = probe_selected_models(
+            &mut reg,
+            &groq,
+            &gemini,
+            &[ProbeTarget {
+                provider: ProviderId::Gemini,
+                model_id: "test-gemini".to_string(),
+                task: TaskKind::Chat,
+            }],
+            &gem_ctx,
+            600,
+        )
+        .await;
+        assert!(gem_notes.is_empty());
+        assert_eq!(
+            reg.get(ProviderId::Gemini, "test-gemini", Capability::Chat),
+            TriState::Yes
+        );
+        assert_eq!(
+            reg.get(ProviderId::Gemini, "test-gemini", Capability::StreamingChat),
+            TriState::Yes
+        );
+
+        // BadParameter during probe must be reported and NOT set No.
+        groq_srv.set(GroqMode::BadParameter);
+        let bp_notes = probe_selected_models(
+            &mut reg,
+            &groq,
+            &gemini,
+            &[ProbeTarget {
+                provider: ProviderId::Groq,
+                model_id: "new-model".to_string(),
+                task: TaskKind::Vision,
+            }],
+            &groq_ctx,
+            700,
+        )
+        .await;
+        assert!(bp_notes[0].contains("parameter rejected"));
+        assert_eq!(
+            reg.get(ProviderId::Groq, "new-model", Capability::Vision),
+            TriState::Unknown
+        );
     }
 }

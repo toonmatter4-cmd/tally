@@ -6,6 +6,8 @@
 pub mod gemini;
 pub mod groq;
 pub mod sse;
+#[cfg(test)]
+pub mod test_servers;
 
 use crate::errors::TallyError;
 use serde::{Deserialize, Serialize};

@@ -461,4 +461,179 @@ mod tests {
             Err(ProviderError::Network | ProviderError::TimedOut)
         ));
     }
+
+    fn make_ctx(base_url: &str, timeout_ms: u64) -> CallContext {
+        CallContext {
+            api_key: "test-key".to_string(),
+            base_url: Some(base_url.to_string()),
+            timeout: std::time::Duration::from_millis(timeout_ms),
+            cancel: tokio_util::sync::CancellationToken::new(),
+        }
+    }
+
+    fn sample_req(stream: bool) -> ChatRequest {
+        ChatRequest {
+            model: "openai/gpt-oss-20b".to_string(),
+            system_prompt: Some("Be brief.".to_string()),
+            user_text: "Hi".to_string(),
+            image: None,
+            stream,
+            enable_browser_search: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn real_groq_adapter_all_scenarios_against_fake_server() {
+        use super::super::test_servers::{start_stalling_sse_server, FakeGroqServer, GroqMode};
+
+        let server = FakeGroqServer::start(GroqMode::Ok).await;
+        let adapter = GroqAdapter::new().unwrap();
+        let ctx = make_ctx(&server.base_url, 2000);
+
+        // Non-streaming OK (reasoning stripped)
+        let ok = adapter.chat(&ctx, &sample_req(false)).await.unwrap();
+        assert_eq!(ok.text, "- Groq OK.");
+
+        // Streaming OK (deltas collected, reasoning stripped)
+        let mut chunks = Vec::new();
+        let streamed = adapter
+            .chat_stream(&ctx, &sample_req(true), |d| chunks.push(d.to_string()))
+            .await
+            .unwrap();
+        assert_eq!(streamed.text, "- Chunk 1 Chunk 2");
+        assert_eq!(chunks, vec!["- Chunk 1 ", "Chunk 2"]);
+
+        // Models list OK
+        let models = adapter.list_models(&ctx).await.unwrap();
+        assert_eq!(models[0].id, "openai/gpt-oss-20b");
+
+        // Transcribe OK & empty
+        assert_eq!(
+            adapter
+                .transcribe(&ctx, "whisper-large-v3-turbo", vec![0; 64])
+                .await
+                .unwrap(),
+            "Hello from fake whisper."
+        );
+        server.set(GroqMode::EmptyTranscript);
+        assert_eq!(
+            adapter
+                .transcribe(&ctx, "whisper-large-v3-turbo", vec![0; 64])
+                .await
+                .unwrap(),
+            ""
+        );
+
+        // 429 with retry-after
+        server.set(GroqMode::RateLimited(42));
+        assert_eq!(
+            adapter.chat(&ctx, &sample_req(false)).await.unwrap_err(),
+            ProviderError::RateLimited {
+                retry_after_secs: Some(42)
+            }
+        );
+
+        // 401
+        server.set(GroqMode::Unauthorized);
+        assert_eq!(
+            adapter.chat(&ctx, &sample_req(false)).await.unwrap_err(),
+            ProviderError::Unauthorized
+        );
+
+        // 404 retired model
+        server.set(GroqMode::RetiredModel);
+        assert_eq!(
+            adapter.chat(&ctx, &sample_req(false)).await.unwrap_err(),
+            ProviderError::ModelRetired {
+                model_id: "openai/gpt-oss-20b".to_string()
+            }
+        );
+
+        // 400 bad parameter vs missing capability
+        server.set(GroqMode::BadParameter);
+        assert!(matches!(
+            adapter.chat(&ctx, &sample_req(false)).await.unwrap_err(),
+            ProviderError::BadParameter { .. }
+        ));
+        server.set(GroqMode::CapabilityUnsupported);
+        assert!(matches!(
+            adapter.chat(&ctx, &sample_req(false)).await.unwrap_err(),
+            ProviderError::CapabilityUnsupported { .. }
+        ));
+
+        // 500
+        server.set(GroqMode::ServerError);
+        assert_eq!(
+            adapter.chat(&ctx, &sample_req(false)).await.unwrap_err(),
+            ProviderError::ServerError { status: 500 }
+        );
+
+        // Malformed stream
+        server.set(GroqMode::MalformedStream);
+        assert_eq!(
+            adapter
+                .chat_stream(&ctx, &sample_req(true), |_| {})
+                .await
+                .unwrap_err(),
+            ProviderError::MalformedResponse
+        );
+
+        // Mid-stream disconnect (no [DONE])
+        server.set(GroqMode::MidStreamDisconnect);
+        let mut seen = String::new();
+        assert_eq!(
+            adapter
+                .chat_stream(&ctx, &sample_req(true), |d| seen.push_str(d))
+                .await
+                .unwrap_err(),
+            ProviderError::MalformedResponse
+        );
+        assert_eq!(seen, "- Partial");
+
+        // Redirect must NOT be followed (returns 302 -> MalformedResponse, never hits leak port).
+        server.set(GroqMode::Redirect);
+        assert_eq!(
+            adapter.list_models(&ctx).await.unwrap_err(),
+            ProviderError::MalformedResponse
+        );
+
+        // Stream stall -> TimedOut
+        let (stall_url, stall_stop) = start_stalling_sse_server(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"- Start\"}}]}\n\n",
+            std::time::Duration::from_secs(5),
+        )
+        .await;
+        let short_ctx = make_ctx(&stall_url, 100);
+        let mut got = String::new();
+        assert_eq!(
+            adapter
+                .chat_stream(&short_ctx, &sample_req(true), |d| got.push_str(d))
+                .await
+                .unwrap_err(),
+            ProviderError::TimedOut
+        );
+        assert_eq!(got, "- Start");
+        stall_stop.cancel();
+
+        // Cancel mid-stream -> Cancelled
+        let (stall_url2, stall_stop2) = start_stalling_sse_server(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"- Start\"}}]}\n\n",
+            std::time::Duration::from_secs(5),
+        )
+        .await;
+        let cancel_ctx = make_ctx(&stall_url2, 5000);
+        let tok = cancel_ctx.cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            tok.cancel();
+        });
+        assert_eq!(
+            adapter
+                .chat_stream(&cancel_ctx, &sample_req(true), |_| {})
+                .await
+                .unwrap_err(),
+            ProviderError::Cancelled
+        );
+        stall_stop2.cancel();
+    }
 }
