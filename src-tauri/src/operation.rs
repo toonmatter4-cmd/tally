@@ -440,6 +440,7 @@ impl OperationController {
                     data: InputData::Screenshot(screenshot_bytes),
                 });
                 let (handle, wd) = s.allocate_op(OpKind::See, input_id, started);
+                s.message = Some("Looking at screen".to_string());
                 (Ok((handle, wd)), s.status_payload())
             }
         };
@@ -559,6 +560,23 @@ impl OperationController {
         self.sink.emit_status(payload);
     }
 
+    /// Stores captured screenshot bytes on `last_input` only if `handle` is still current and
+    /// its `input_id` matches (so a cancelled or panicked See can never store a screenshot).
+    pub fn try_set_see_image(&self, handle: &OpHandle, jpeg_bytes: Vec<u8>) -> bool {
+        let mut s = lock(&self.state);
+        if !s.is_current(handle) {
+            drop_stale(handle);
+            return false;
+        }
+        if let Some(ref mut last) = s.last_input {
+            if last.input_id == handle.input_id && last.kind == OpKind::See {
+                last.data = InputData::Screenshot(jpeg_bytes);
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn try_set_stage(&self, handle: &OpHandle, stage: OpState) -> bool {
         let payload = {
             let mut s = lock(&self.state);
@@ -568,6 +586,9 @@ impl OperationController {
             }
             s.op_state = stage;
             s.op_since = now_millis();
+            if stage == OpState::Streaming || stage == OpState::Thinking {
+                s.message = None;
+            }
             s.status_payload()
         };
         self.sink.emit_status(payload);

@@ -13,7 +13,7 @@ use crate::capabilities::{
     probe_streaming_chat, probe_stt, probe_vision, CapabilityRegistry, ModelCapabilities, TaskKind,
     TriState,
 };
-use crate::defaults::CANDIDATE_GROQ_VISION_MODEL;
+use crate::defaults::{CANDIDATE_GROQ_VISION_MODEL, DEPRECATED_MODELS};
 use crate::diag::lock;
 use crate::keystore::{resolve_slot_key, KeyStore, SlotHydration};
 use crate::providers::gemini::GeminiAdapter;
@@ -343,8 +343,34 @@ pub fn find_usable_slot(
     None
 }
 
+/// Returns a warning message when `model_id` is listed as deprecated.
+pub fn deprecated_model_warning(model_id: &str) -> Option<String> {
+    let trimmed = model_id.trim();
+    DEPRECATED_MODELS
+        .iter()
+        .find(|(old, _)| *old == trimmed)
+        .map(|(old, replacement)| {
+            format!(
+                "Model {old} is listed as deprecated (routes to {replacement}). Choose a current model in Settings > Models."
+            )
+        })
+}
+
 pub fn recompute_missing_warnings(selected: &ModelSettings, live: &mut LiveModelsCache) {
     let mut warnings = Vec::new();
+    for id in [
+        selected.chat_groq.as_str(),
+        selected.stt_groq.as_str(),
+        selected.web_groq.as_str(),
+        selected.vision_groq.as_deref().unwrap_or(""),
+        selected.gemini_fallback.as_deref().unwrap_or(""),
+    ] {
+        if let Some(w) = deprecated_model_warning(id) {
+            if !warnings.contains(&w) {
+                warnings.push(w);
+            }
+        }
+    }
     if live.groq_loaded {
         let mut g_sel = vec![
             selected.chat_groq.clone(),
@@ -567,6 +593,25 @@ pub async fn probe_single_model_inner(
                 &mut msgs,
                 &mut all_ok,
             );
+            // For Gemini, also probe Vision so Settings > Models shows vision support directly.
+            if provider == ProviderId::Gemini {
+                let tv = Instant::now();
+                let rv = probe_vision(groq, gemini, provider, model, &ctx).await;
+                let secs_v = tv.elapsed().as_secs_f64();
+                record_step(
+                    &mut reg,
+                    provider,
+                    model,
+                    Capability::Vision,
+                    rv.as_ref(),
+                    &ctx.api_key,
+                    now,
+                    "vision",
+                    secs_v,
+                    &mut msgs,
+                    &mut all_ok,
+                );
+            }
             let t1 = Instant::now();
             let rs = probe_streaming_chat(groq, gemini, provider, model, &ctx).await;
             let secs1 = t1.elapsed().as_secs_f64();
@@ -789,5 +834,13 @@ mod tests {
                 "Model qwen/qwen3.8-27b is no longer available. Choose another in Settings > Models.",
             ]
         );
+    }
+
+    #[test]
+    fn deprecated_model_warning_flags_gemini_3_5_flash() {
+        let w = deprecated_model_warning("gemini-3.5-flash").unwrap();
+        assert!(w.contains("deprecated"));
+        assert!(w.contains("gemini-3.6-flash"));
+        assert!(deprecated_model_warning("openai/gpt-oss-20b").is_none());
     }
 }

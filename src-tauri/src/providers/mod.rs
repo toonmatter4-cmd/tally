@@ -50,6 +50,7 @@ pub enum Capability {
 }
 
 /// What a provider adapter can ever support (before per-model probing).
+#[allow(dead_code)] // provider extension contract (spec section 9)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProviderCapabilities {
     pub chat: bool,
@@ -80,6 +81,7 @@ pub struct ChatResponse {
     pub executed_browser_search: bool,
 }
 
+#[allow(dead_code)] // reserved for future adapter streaming trait
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamChunk {
     pub delta: String,
@@ -319,6 +321,7 @@ pub fn map_http_error(
 }
 
 /// Common interface implemented by `groq::GroqAdapter` (2B) and `gemini::GeminiAdapter` (2C).
+#[allow(dead_code)] // provider extension contract (spec section 9)
 pub trait ProviderAdapter: Send + Sync {
     fn id(&self) -> ProviderId;
     fn capabilities(&self) -> ProviderCapabilities;

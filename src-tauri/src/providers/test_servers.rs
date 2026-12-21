@@ -28,6 +28,7 @@ pub enum GroqMode {
     MalformedStream,
     MidStreamDisconnect,
     Redirect,
+    #[allow(dead_code)]
     Slow(Duration),
 }
 
@@ -223,6 +224,7 @@ pub enum GeminiMode {
     MalformedStream,
     MidStreamDisconnect,
     Redirect,
+    #[allow(dead_code)]
     Slow(Duration),
 }
 

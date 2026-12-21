@@ -301,6 +301,8 @@ pub async fn run_chat_with_failover(
     }
 
     let mut emitted_partial = false;
+    let mut last_err: Option<TallyError> = None;
+    let num_candidates = candidates.len();
     for (idx, cand) in candidates.into_iter().enumerate() {
         if handle.token.is_cancelled() {
             return Err(TallyError::Cancelled);
@@ -337,11 +339,23 @@ pub async fn run_chat_with_failover(
             cancel: handle.token.clone(),
         };
 
+        let req_started = Instant::now();
+        let mut first_token_logged = false;
         let result = if should_stream {
             let ctrl_ref = controller;
             let h_ref = handle;
+            let prov_name = cand.provider.display_name();
             let on_delta = |d: &str| {
                 if !d.is_empty() {
+                    if !first_token_logged {
+                        first_token_logged = true;
+                        tracing::info!(
+                            op_id = h_ref.op_id,
+                            provider = prov_name,
+                            latency_ms = req_started.elapsed().as_millis() as u64,
+                            "first token received"
+                        );
+                    }
                     emitted_partial = true;
                     let _ = ctrl_ref.try_append_answer_delta(h_ref, d.to_string());
                 }
@@ -376,6 +390,7 @@ pub async fn run_chat_with_failover(
                 return Err(TallyError::TimedOut);
             }
             Err(ProviderError::Unauthorized) => {
+                last_err = Some(TallyError::KeyInvalid { slot: cand.slot });
                 crate::diag::lock(pool).mark_invalid(cand.slot);
                 let _ = controller.try_set_key_status(
                     handle,
@@ -388,6 +403,9 @@ pub async fn run_chat_with_failover(
                 );
             }
             Err(ProviderError::RateLimited { retry_after_secs }) => {
+                last_err = Some(TallyError::AllKeysExhausted {
+                    retry_after_secs: retry_after_secs.unwrap_or(DEFAULT_COOLDOWN_SECS),
+                });
                 crate::diag::lock(pool).mark_rate_limited(
                     cand.slot,
                     &cand.model,
@@ -405,15 +423,37 @@ pub async fn run_chat_with_failover(
                 );
             }
             Err(ref err) if err.marks_capability_no() => {
+                last_err = Some(err.to_tally_error(
+                    cand.slot,
+                    if task == TaskKind::Vision {
+                        "vision"
+                    } else {
+                        "chat"
+                    },
+                    &cand.model,
+                ));
                 let _ = crate::diag::lock(registry).record_probe(
                     cand.provider,
                     &cand.model,
-                    crate::providers::Capability::Chat,
+                    if task == TaskKind::Vision {
+                        crate::providers::Capability::Vision
+                    } else {
+                        crate::providers::Capability::Chat
+                    },
                     Err(err),
                     crate::status::now_millis(),
                 );
             }
-            Err(_) => {
+            Err(ref err) => {
+                last_err = Some(err.to_tally_error(
+                    cand.slot,
+                    if task == TaskKind::Vision {
+                        "vision"
+                    } else {
+                        "chat"
+                    },
+                    &cand.model,
+                ));
                 crate::diag::lock(pool).mark_rate_limited(
                     cand.slot,
                     &cand.model,
@@ -423,11 +463,14 @@ pub async fn run_chat_with_failover(
             }
         }
 
-        if idx + 1 < total_slots as usize {
+        if idx + 1 < num_candidates {
             cancellable_backoff(backoff_delay, handle.deadline, &handle.token).await?;
         }
     }
 
+    if let Some(err) = last_err {
+        return Err(err);
+    }
     Err(crate::diag::lock(pool).exhausted_error(task, Instant::now()))
 }
 

@@ -37,6 +37,13 @@ pub const DEFAULT_GROQ_STT_MODEL: &str = "whisper-large-v3-turbo";
 pub const DEFAULT_GROQ_WEB_MODEL: &str = "openai/gpt-oss-20b";
 pub const CANDIDATE_GROQ_VISION_MODEL: &str = "qwen/qwen3.8-27b";
 
+/// See flow prompt (spec section 7).
+pub const SEE_USER_PROMPT: &str =
+    "This is my screen. Answer what is being asked or shown, following the rules.";
+
+/// Known deprecated model IDs mapped to their replacement so Settings > Models warns the user.
+pub const DEPRECATED_MODELS: &[(&str, &str)] = &[("gemini-3.5-flash", "gemini-3.6-flash")];
+
 /// Placeholder profile names cycled by `Ctrl+Alt+P` until Phase 6 adds the profile editor.
 pub const PLACEHOLDER_PROFILES: &[&str] = &["Default", "Sales demo", "Client review"];
 

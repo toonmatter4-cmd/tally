@@ -9,12 +9,12 @@
 
 mod audio;
 mod capabilities;
+mod capture;
 mod defaults;
 mod diag;
 mod errors;
 mod hit_test;
 mod hotkeys;
-#[allow(dead_code)] // remaining helpers wired in Phases 3–5
 mod key_pool;
 mod keystore;
 mod log;
@@ -23,8 +23,8 @@ mod operation;
 mod overlay;
 mod panic;
 mod pipeline;
-#[allow(dead_code)] // remaining helpers wired in Phases 3–5
 mod providers;
+mod see_flow;
 mod settings_store;
 mod status;
 
@@ -102,12 +102,12 @@ struct KeyTestResult {
     slots: Vec<KeySlotView>,
 }
 
-struct KeyRuntimeState {
-    store: Arc<dyn KeyStore>,
-    pool: Mutex<KeyPool>,
-    groq: GroqAdapter,
-    gemini: GeminiAdapter,
-    store_error: Mutex<Option<String>>,
+pub(crate) struct KeyRuntimeState {
+    pub(crate) store: Arc<dyn KeyStore>,
+    pub(crate) pool: Mutex<KeyPool>,
+    pub(crate) groq: GroqAdapter,
+    pub(crate) gemini: GeminiAdapter,
+    pub(crate) store_error: Mutex<Option<String>>,
 }
 
 #[derive(Serialize)]

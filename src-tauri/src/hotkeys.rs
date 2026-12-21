@@ -371,19 +371,15 @@ fn dispatch_action(
             }
         }
         HotkeyAction::See => {
-            let res = controller.start_see(vec![0u8; 4]);
+            let res = controller.start_see(Vec::new());
             log_hotkey_latency(action, pressed_at);
             if let Ok(handle) = res {
                 let c = Arc::clone(controller);
+                let s = Arc::clone(&app.state::<Arc<crate::settings_store::SettingsState>>());
+                let k = Arc::clone(&app.state::<Arc<crate::KeyRuntimeState>>());
+                let m = Arc::clone(&app.state::<Arc<crate::models_ui::ModelsRuntimeState>>());
                 controller.runtime().spawn(async move {
-                    let cfg = FakePipelineConfig {
-                        fake_chunks: vec![
-                            "- Fake screen answer bullet 1 (Phase 1).\n".to_string(),
-                            "- Replace with real vision model in Phase 3.\n".to_string(),
-                        ],
-                        ..Default::default()
-                    };
-                    run_fake_operation(c, handle, None, cfg).await;
+                    crate::see_flow::run_see_operation(c, handle, s, k, m, None).await;
                 });
             }
         }
@@ -392,9 +388,23 @@ fn dispatch_action(
             log_hotkey_latency(action, pressed_at);
             if let Ok((handle, last)) = res {
                 let c = Arc::clone(controller);
-                controller.runtime().spawn(async move {
-                    run_fake_operation(c, handle, Some(last), FakePipelineConfig::default()).await;
-                });
+                if last.kind == crate::operation::OpKind::See {
+                    let reused = match last.data {
+                        crate::operation::InputData::Screenshot(bytes) => Some(bytes),
+                        _ => None,
+                    };
+                    let s = Arc::clone(&app.state::<Arc<crate::settings_store::SettingsState>>());
+                    let k = Arc::clone(&app.state::<Arc<crate::KeyRuntimeState>>());
+                    let m = Arc::clone(&app.state::<Arc<crate::models_ui::ModelsRuntimeState>>());
+                    controller.runtime().spawn(async move {
+                        crate::see_flow::run_see_operation(c, handle, s, k, m, reused).await;
+                    });
+                } else {
+                    controller.runtime().spawn(async move {
+                        run_fake_operation(c, handle, Some(last), FakePipelineConfig::default())
+                            .await;
+                    });
+                }
             }
         }
         HotkeyAction::Cancel => {
