@@ -26,6 +26,7 @@ pub enum OpState {
     Idle,
     Capturing,
     Transcribing,
+    #[allow(dead_code)] // used in Phase 5 web search
     Searching,
     Thinking,
     Streaming,

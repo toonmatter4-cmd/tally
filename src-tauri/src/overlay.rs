@@ -1,10 +1,8 @@
 //! Overlay window: protection flags, style read-back, supervised click-through loop,
-//! `reset_overlay_state()`, `TauriSink` for `OperationController`, and optional debug diagnostics
-//! enabled only when `TALLY_DEBUG_DIAG=1`.
-//!
-//! Limitation (Phase 1): Until Phase 4, capture keeps running in memory while Meeting mode is OFF;
-//! Panic does not wipe the buffer. Sleep/wake detection is also deferred to Phase 4.
+//! `reset_overlay_state()`, sleep/wake detection, `TauriSink` for `OperationController`, and
+//! optional debug diagnostics enabled only when `TALLY_DEBUG_DIAG=1`.
 
+use crate::audio::loopback::{detect_sleep_wake, now_wall_ms, AudioControl};
 use crate::diag::{lock, Shared};
 use crate::hit_test::{decide_interactive, has_see_through_gap};
 use crate::operation::OperationController;
@@ -86,6 +84,7 @@ pub fn start(
     app: AppHandle,
     shared: Arc<Shared>,
     controller: Arc<OperationController>,
+    audio_ctrl: Arc<AudioControl>,
 ) -> Result<(), String> {
     let window = app
         .get_webview_window(LABEL)
@@ -94,8 +93,8 @@ pub fn start(
     reset_overlay_state(&window, &shared);
     place_top_right(&window);
     spawn_hit_test(window.clone(), Arc::clone(&shared), Arc::clone(&controller));
-    crate::audio::loopback::spawn(Arc::clone(&shared));
-    spawn_status_bridge(app, window, shared, controller);
+    crate::audio::loopback::spawn(Arc::clone(&shared), Arc::clone(&audio_ctrl));
+    spawn_status_bridge(app, window, shared, controller, audio_ctrl);
     Ok(())
 }
 
@@ -344,18 +343,32 @@ fn spawn_status_bridge(
     window: WebviewWindow,
     shared: Arc<Shared>,
     controller: Arc<OperationController>,
+    audio_ctrl: Arc<AudioControl>,
 ) {
     let diag_on = debug_diag_enabled();
     let builder = thread::Builder::new().name("tally-status".to_string());
     let spawned = builder.spawn(move || {
+        let mono_start = Instant::now();
+        let mut prev_wall = now_wall_ms();
+        let mut prev_mono = 0u64;
         let mut last_diag = Instant::now();
         let mut last_log = Instant::now();
         let mut last_meeting_sent = controller.status().meeting;
         loop {
             thread::sleep(LEVEL_EVERY);
-            // Logical Meeting-mode gate: only mirror audio readings when Meeting mode is ON.
-            // Until Phase 4, capture keeps running in memory while Meeting mode is OFF; Panic
-            // does not wipe the buffer.
+            let now_wall = now_wall_ms();
+            let now_mono = mono_start.elapsed().as_millis() as u64;
+            if detect_sleep_wake(prev_wall, prev_mono, now_wall, now_mono) {
+                tracing::info!(
+                    action = "sleep_wake_detected",
+                    "system wake detected; reconnecting audio and resetting overlay"
+                );
+                audio_ctrl.request_reconnect();
+                reset_overlay_state(&window, &shared);
+            }
+            prev_wall = now_wall;
+            prev_mono = now_mono;
+
             let current = controller.status().meeting;
             if current != MeetingState::Off {
                 let (audio_state, level, buffer_sec) = {
@@ -364,7 +377,7 @@ fn spawn_status_bridge(
                 };
                 let next_meeting = match audio_state.as_str() {
                     "capturing" => MeetingState::Buffering,
-                    "starting" | "recovering" => MeetingState::Starting,
+                    "off" | "starting" | "recovering" => MeetingState::Starting,
                     _ => MeetingState::DeviceLost,
                 };
                 if next_meeting != last_meeting_sent {

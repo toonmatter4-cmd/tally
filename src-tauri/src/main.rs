@@ -17,11 +17,13 @@ mod hit_test;
 mod hotkeys;
 mod key_pool;
 mod keystore;
+mod listen_flow;
 mod log;
 mod models_ui;
 mod operation;
 mod overlay;
 mod panic;
+#[cfg(test)]
 mod pipeline;
 mod providers;
 mod see_flow;
@@ -58,7 +60,7 @@ use tracing_subscriber::prelude::*;
 use tracing_subscriber::EnvFilter;
 
 const PHASE1_LIMITATION: &str =
-    "Until Phase 4, capture keeps running in memory while Meeting mode is OFF; Panic does not wipe the real audio buffer.";
+    "Meeting mode OFF stops capture and wipes the buffer; Panic stops capture and wipes the buffer. Open gate: B4 (switching to a different output device) is not yet tested on a second device.";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -287,6 +289,7 @@ fn reset_overlay_position(app: tauri::AppHandle) {
 #[tauri::command]
 fn update_audio_settings(
     settings_state: tauri::State<'_, Arc<SettingsState>>,
+    audio_ctrl: tauri::State<'_, Arc<audio::loopback::AudioControl>>,
     mut audio: AudioSettings,
 ) -> Result<AudioSettings, String> {
     audio.clamp();
@@ -296,14 +299,16 @@ fn update_audio_settings(
         s.clone()
     };
     settings_store::save_to(&settings_state.path, &saved)?;
+    audio_ctrl.set_buffer_seconds(audio.buffer_secs);
     Ok(audio)
 }
 
 #[tauri::command]
 fn reset_audio_settings(
     settings_state: tauri::State<'_, Arc<SettingsState>>,
+    audio_ctrl: tauri::State<'_, Arc<audio::loopback::AudioControl>>,
 ) -> Result<AudioSettings, String> {
-    update_audio_settings(settings_state, AudioSettings::default())
+    update_audio_settings(settings_state, audio_ctrl, AudioSettings::default())
 }
 
 #[tauri::command]
@@ -973,6 +978,9 @@ fn main() {
             let s_bg = Arc::clone(&settings_state);
             let k_bg = Arc::clone(&key_runtime);
             let m_bg = Arc::clone(&models_state);
+            let initial_buffer_secs = lock(&settings_state.settings).audio.buffer_secs;
+            let audio_ctrl = Arc::new(audio::loopback::AudioControl::new(initial_buffer_secs));
+            app.manage(Arc::clone(&audio_ctrl));
             app.manage(settings_state);
             app.manage(key_runtime);
             app.manage(models_state);
@@ -989,6 +997,7 @@ fn main() {
                 app.handle().clone(),
                 Arc::clone(&for_setup),
                 Arc::clone(&controller),
+                audio_ctrl,
             )?;
             hotkeys::register_all(app.handle(), &controller);
             // Non-blocking startup drift check + first-run probes using usable bound keys only.

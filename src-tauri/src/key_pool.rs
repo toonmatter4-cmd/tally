@@ -49,7 +49,7 @@ pub struct Candidate {
 }
 
 pub struct KeyPool {
-    slots: BTreeMap<u8, SlotConfig>,
+    pub(crate) slots: BTreeMap<u8, SlotConfig>,
     /// Slot-level invalidation (401/403).
     invalid_slots: BTreeMap<u8, bool>,
     /// Slots whose key passed `Test` (models list) for the current key/provider/base URL.

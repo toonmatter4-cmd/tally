@@ -1,0 +1,395 @@
+//! Real Listen flow (spec sections 5 & 7):
+//! 1. Copies the rolling ring buffer snapshot once (or reuses `Transcript` on Retry).
+//! 2. Trims leading/trailing silence (~20 ms RMS frames); `< 0.7 s` -> `"Nothing heard recently."`.
+//! 3. Encodes 16 kHz mono PCM WAV strictly in memory (never touches disk).
+//! 4. Transcribes via Groq Whisper (`TRANSCRIPTION_TIMEOUT = 15 s`, fails over across Groq keys
+//!    only — **NEVER** Gemini).
+//! 5. Applies exact full-phrase Whisper hallucination filter; empty -> `"Didn't catch anything."`.
+//! 6. Emits the `Heard` line and upgrades `last_input` to `Transcript`.
+//! 7. Sends the transcript through `run_chat_with_failover` (Groq first, optional Gemini fallback).
+//! 8. Privacy: never logs transcript text, audio bytes, or answer text.
+
+use crate::audio::wav::{
+    encode_wav_pcm16_mono, has_enough_speech, is_whisper_hallucination, trim_silence,
+    SILENCE_RMS_THRESHOLD, TARGET_SAMPLE_RATE,
+};
+use crate::capabilities::{CapabilityRegistry, TaskKind};
+use crate::defaults::{CHAT_FIRST_TOKEN_TIMEOUT, TRANSCRIPTION_TIMEOUT};
+use crate::diag::lock;
+use crate::errors::TallyError;
+use crate::key_pool::{self, cancellable_backoff, KeyPool};
+use crate::models_ui::ModelsRuntimeState;
+use crate::operation::{effective_timeout, OpHandle, OperationController};
+use crate::providers::groq::GroqAdapter;
+use crate::providers::{CallContext, ChatRequest, ProviderError, ProviderId};
+use crate::settings_store::SettingsState;
+use crate::status::{KeyStatus, OpState};
+use crate::KeyRuntimeState;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::time::Instant as TokioInstant;
+
+/// Formats the spec section 7 Listen user prompt around `transcript`.
+pub fn build_listen_user_prompt(transcript: &str) -> String {
+    format!(
+        "This is audio that was just playing on my computer (usually a meeting): \"{transcript}\". \
+         If it contains a question or request, answer the most recent one. \
+         Ignore anything that is not a question or request."
+    )
+}
+
+/// Converts raw little-endian PCM16 bytes stored inside `InputData::AudioSnapshot` back to `i16`.
+pub fn pcm_bytes_to_i16(bytes: &[u8]) -> Vec<i16> {
+    bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[lo, hi]| i16::from_le_bytes([lo, hi]))
+        .collect()
+}
+
+pub fn i16_to_pcm_bytes(samples: &[i16]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(samples.len() * 2);
+    for &s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
+}
+
+/// Transcribes in-memory WAV bytes across **Groq keys only** (NEVER Gemini), using
+/// `TRANSCRIPTION_TIMEOUT` (15 s) and sharing the operation's 90 s deadline.
+#[allow(clippy::too_many_arguments)]
+pub async fn transcribe_groq_with_failover(
+    controller: &Arc<OperationController>,
+    handle: &OpHandle,
+    pool: &Mutex<KeyPool>,
+    registry: &Mutex<CapabilityRegistry>,
+    groq: &GroqAdapter,
+    stt_model: &str,
+    wav_bytes: Vec<u8>,
+    backoff_delay: Duration,
+) -> Result<String, TallyError> {
+    let mut default_models = BTreeMap::new();
+    default_models.insert(ProviderId::Groq, stt_model.to_string());
+
+    let (candidates, total_slots) = {
+        let p = lock(pool);
+        let r = lock(registry);
+        let total = p.slots.len() as u8;
+        (
+            p.candidates(TaskKind::Stt, &default_models, &r, TokioInstant::now()),
+            total,
+        )
+    };
+    if candidates.is_empty() {
+        return Err(lock(pool).exhausted_error(TaskKind::Stt, TokioInstant::now()));
+    }
+
+    let num_candidates = candidates.len();
+    let mut last_err: Option<TallyError> = None;
+    for (idx, cand) in candidates.into_iter().enumerate() {
+        if cand.provider != ProviderId::Groq {
+            continue;
+        }
+        if handle.token.is_cancelled() {
+            return Err(TallyError::Cancelled);
+        }
+        let Some(timeout) = effective_timeout(TRANSCRIPTION_TIMEOUT, handle.deadline) else {
+            return Err(TallyError::TimedOut);
+        };
+        let _ = controller.try_set_key_status(
+            handle,
+            KeyStatus {
+                slot: cand.slot,
+                total: total_slots,
+                provider: "groq".to_string(),
+                health: "ok".to_string(),
+            },
+        );
+        let ctx = CallContext {
+            api_key: cand.api_key.clone(),
+            base_url: cand.base_url.clone(),
+            timeout,
+            cancel: handle.token.clone(),
+        };
+        let res = groq.transcribe(&ctx, &cand.model, wav_bytes.clone()).await;
+        match res {
+            Ok(text) => return Ok(text),
+            Err(ProviderError::Cancelled) => return Err(TallyError::Cancelled),
+            Err(ProviderError::TimedOut)
+                if effective_timeout(TRANSCRIPTION_TIMEOUT, handle.deadline).is_none() =>
+            {
+                return Err(TallyError::TimedOut);
+            }
+            Err(ProviderError::Unauthorized) => {
+                last_err = Some(TallyError::KeyInvalid { slot: cand.slot });
+                lock(pool).mark_invalid(cand.slot);
+                let _ = controller.try_set_key_status(
+                    handle,
+                    KeyStatus {
+                        slot: cand.slot,
+                        total: total_slots,
+                        provider: "groq".to_string(),
+                        health: "invalid".to_string(),
+                    },
+                );
+            }
+            Err(ProviderError::RateLimited { retry_after_secs }) => {
+                last_err = Some(TallyError::AllKeysExhausted {
+                    retry_after_secs: retry_after_secs.unwrap_or(key_pool::DEFAULT_COOLDOWN_SECS),
+                });
+                lock(pool).mark_rate_limited(
+                    cand.slot,
+                    &cand.model,
+                    retry_after_secs,
+                    TokioInstant::now(),
+                );
+            }
+            Err(ref err) => {
+                last_err = Some(err.to_tally_error(cand.slot, "stt", &cand.model));
+                lock(pool).mark_rate_limited(cand.slot, &cand.model, None, TokioInstant::now());
+            }
+        }
+        if idx + 1 < num_candidates {
+            cancellable_backoff(backoff_delay, handle.deadline, &handle.token).await?;
+        }
+    }
+
+    if let Some(err) = last_err {
+        return Err(err);
+    }
+    Err(lock(pool).exhausted_error(TaskKind::Stt, TokioInstant::now()))
+}
+
+pub enum ListenInput {
+    AudioSamples(Vec<i16>),
+    Transcript(String),
+}
+
+pub async fn run_listen_operation(
+    controller: Arc<OperationController>,
+    handle: OpHandle,
+    settings_state: Arc<SettingsState>,
+    keys: Arc<KeyRuntimeState>,
+    models_state: Arc<ModelsRuntimeState>,
+    input: ListenInput,
+) {
+    let started = Instant::now();
+    let selected = lock(&settings_state.settings).models.clone();
+
+    let transcript = match input {
+        ListenInput::Transcript(t) => t,
+        ListenInput::AudioSamples(samples) => {
+            let trimmed = trim_silence(&samples, TARGET_SAMPLE_RATE, SILENCE_RMS_THRESHOLD);
+            if !has_enough_speech(trimmed, TARGET_SAMPLE_RATE) {
+                tracing::info!(
+                    op_id = handle.op_id,
+                    action = "listen_short_audio",
+                    "not enough speech in buffer"
+                );
+                controller.try_fail(&handle, TallyError::NothingHeardRecently);
+                return;
+            }
+            let wav = encode_wav_pcm16_mono(trimmed, TARGET_SAMPLE_RATE);
+            let wav_kb = wav.len().div_ceil(1024);
+            tracing::info!(
+                op_id = handle.op_id,
+                action = "listen_transcribe",
+                count = wav_kb,
+                "sending wav to groq stt"
+            );
+            if !controller.try_set_stage(&handle, OpState::Transcribing) {
+                return;
+            }
+            let raw = match transcribe_groq_with_failover(
+                &controller,
+                &handle,
+                &keys.pool,
+                &models_state.registry,
+                &keys.groq,
+                &selected.stt_groq,
+                wav,
+                Duration::from_millis(250),
+            )
+            .await
+            {
+                Ok(t) => t,
+                Err(TallyError::Cancelled) => return,
+                Err(err) => {
+                    controller.try_fail(&handle, err);
+                    return;
+                }
+            };
+            if is_whisper_hallucination(&raw) {
+                tracing::info!(
+                    op_id = handle.op_id,
+                    action = "listen_hallucination_filtered",
+                    "transcript matched full junk phrase"
+                );
+                controller.try_fail(&handle, TallyError::EmptyTranscript);
+                return;
+            }
+            let clean = raw.trim().to_string();
+            let _ = controller.try_upgrade_audio_to_transcript(&handle, clean.clone());
+            clean
+        }
+    };
+
+    if handle.token.is_cancelled() {
+        return;
+    }
+    if !controller.try_emit_heard(&handle, transcript.clone()) {
+        return;
+    }
+    if !controller.try_set_stage(&handle, OpState::Streaming) {
+        return;
+    }
+
+    let mut default_models = BTreeMap::new();
+    default_models.insert(ProviderId::Groq, selected.chat_groq.clone());
+    if let Some(gem) = selected.gemini_fallback.filter(|s| !s.is_empty()) {
+        default_models.insert(ProviderId::Gemini, gem);
+    }
+
+    let req = ChatRequest {
+        model: selected.chat_groq,
+        system_prompt: Some(
+            "Reply concisely in 2 to 3 short bullet points. Answer only the most recent question or request. Do not guess."
+                .to_string(),
+        ),
+        user_text: build_listen_user_prompt(&transcript),
+        image: None,
+        stream: true,
+        enable_browser_search: false,
+    };
+
+    let res = key_pool::run_chat_with_failover(
+        &controller,
+        &handle,
+        &keys.pool,
+        &models_state.registry,
+        &keys.groq,
+        &keys.gemini,
+        &default_models,
+        &req,
+        CHAT_FIRST_TOKEN_TIMEOUT,
+        Duration::from_millis(250),
+    )
+    .await;
+    let total_ms = started.elapsed().as_millis() as u64;
+
+    match res {
+        Ok(resp) => {
+            controller.try_finish(&handle, vec![], vec![]);
+            tracing::info!(
+                op_id = handle.op_id,
+                action = "listen_finished",
+                latency_ms = total_ms,
+                heard_len = transcript.len(),
+                answer_len = resp.text.len(),
+                "listen operation finished"
+            );
+        }
+        Err(TallyError::Cancelled) => {}
+        Err(err) => {
+            tracing::warn!(
+                op_id = handle.op_id,
+                action = "listen_failed",
+                latency_ms = total_ms,
+                error = "listen_failed",
+                "listen operation failed"
+            );
+            controller.try_fail(&handle, err);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::key_pool::SlotConfig;
+    use crate::providers::test_servers::{FakeGroqServer, GroqMode};
+    use crate::status::{MeetingState, RecordingSink};
+
+    #[tokio::test]
+    async fn stt_fails_over_between_groq_keys_and_never_uses_gemini() {
+        let bad = FakeGroqServer::start(GroqMode::Unauthorized).await;
+        let good = FakeGroqServer::start(GroqMode::Ok).await;
+        let groq = GroqAdapter::new().unwrap();
+        let sink = RecordingSink::arc();
+        let ctrl = Arc::new(OperationController::new(
+            sink,
+            tokio::runtime::Handle::current(),
+        ));
+        ctrl.set_meeting_state(MeetingState::Buffering, 5, 0.2);
+        let reg = Mutex::new(CapabilityRegistry::seeded());
+
+        // 1) Gemini-only pool MUST return ListenNeedsGroqKey.
+        let mut p_gem = KeyPool::new();
+        p_gem.upsert_slot(SlotConfig {
+            slot: 1,
+            provider: ProviderId::Gemini,
+            enabled: true,
+            api_key: "gem".to_string(),
+            base_url: None,
+            model_overrides: BTreeMap::new(),
+        });
+        let h0 = ctrl.start_listen(vec![1]).unwrap();
+        let err = transcribe_groq_with_failover(
+            &ctrl,
+            &h0,
+            &Mutex::new(p_gem),
+            &reg,
+            &groq,
+            "whisper-large-v3-turbo",
+            vec![0; 64],
+            Duration::ZERO,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, TallyError::ListenNeedsGroqKey);
+        ctrl.cancel();
+
+        // 2) Groq slot 1 (401) -> fails over to Groq slot 2 (200).
+        let mut p_groq = KeyPool::new();
+        p_groq.upsert_slot(SlotConfig {
+            slot: 1,
+            provider: ProviderId::Groq,
+            enabled: true,
+            api_key: "bad".to_string(),
+            base_url: Some(bad.base_url.clone()),
+            model_overrides: BTreeMap::new(),
+        });
+        p_groq.upsert_slot(SlotConfig {
+            slot: 2,
+            provider: ProviderId::Groq,
+            enabled: true,
+            api_key: "good".to_string(),
+            base_url: Some(good.base_url.clone()),
+            model_overrides: BTreeMap::new(),
+        });
+        let h1 = ctrl.start_listen(vec![1]).unwrap();
+        let text = transcribe_groq_with_failover(
+            &ctrl,
+            &h1,
+            &Mutex::new(p_groq),
+            &reg,
+            &groq,
+            "whisper-large-v3-turbo",
+            vec![0; 64],
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        assert_eq!(text, "Hello from fake whisper.");
+        assert_eq!(ctrl.status().key.slot, 2);
+    }
+
+    #[test]
+    fn pcm_bytes_round_trip() {
+        let orig = vec![0i16, 1234, -5678, i16::MAX, i16::MIN];
+        let bytes = i16_to_pcm_bytes(&orig);
+        assert_eq!(pcm_bytes_to_i16(&bytes), orig);
+    }
+}

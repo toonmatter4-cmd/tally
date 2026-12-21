@@ -41,6 +41,7 @@ pub enum InputData {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LastInput {
     pub input_id: u64,
+    #[allow(dead_code)] // inspected in Phase 5 routing/logs
     pub kind: OpKind,
     pub data: InputData,
 }
@@ -51,6 +52,7 @@ pub struct OpHandle {
     pub op_id: u64,
     pub epoch: u64,
     pub input_id: u64,
+    #[allow(dead_code)] // inspected in Phase 5 routing/logs
     pub kind: OpKind,
     pub token: CancellationToken,
     pub deadline: Instant,

@@ -8,7 +8,6 @@ use crate::defaults::{
 };
 use crate::errors::TallyError;
 use crate::operation::OperationController;
-use crate::pipeline::{run_fake_operation, FakePipelineConfig};
 use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
@@ -357,16 +356,33 @@ fn dispatch_action(
 ) {
     match action {
         HotkeyAction::Meeting => {
-            let _ = controller.toggle_meeting_mode();
+            let next = controller.toggle_meeting_mode();
+            let audio_ctrl = app.state::<Arc<crate::audio::loopback::AudioControl>>();
+            // Meeting mode OFF stops capture AND wipes the real ring buffer immediately.
+            audio_ctrl.set_enabled(next != crate::status::MeetingState::Off);
             log_hotkey_latency(action, pressed_at);
         }
         HotkeyAction::Listen => {
-            let res = controller.start_listen(vec![0u8; 4]);
+            let audio_ctrl = app.state::<Arc<crate::audio::loopback::AudioControl>>();
+            let samples = audio_ctrl.snapshot();
+            let snapshot_bytes = crate::listen_flow::i16_to_pcm_bytes(&samples);
+            let res = controller.start_listen(snapshot_bytes);
             log_hotkey_latency(action, pressed_at);
             if let Ok(handle) = res {
                 let c = Arc::clone(controller);
+                let s = Arc::clone(&app.state::<Arc<crate::settings_store::SettingsState>>());
+                let k = Arc::clone(&app.state::<Arc<crate::KeyRuntimeState>>());
+                let m = Arc::clone(&app.state::<Arc<crate::models_ui::ModelsRuntimeState>>());
                 controller.runtime().spawn(async move {
-                    run_fake_operation(c, handle, None, FakePipelineConfig::default()).await;
+                    crate::listen_flow::run_listen_operation(
+                        c,
+                        handle,
+                        s,
+                        k,
+                        m,
+                        crate::listen_flow::ListenInput::AudioSamples(samples),
+                    )
+                    .await;
                 });
             }
         }
@@ -400,8 +416,24 @@ fn dispatch_action(
                         crate::see_flow::run_see_operation(c, handle, s, k, m, reused).await;
                     });
                 } else {
+                    let listen_input = match last.data {
+                        crate::operation::InputData::Transcript(t) => {
+                            crate::listen_flow::ListenInput::Transcript(t)
+                        }
+                        crate::operation::InputData::AudioSnapshot(bytes) => {
+                            crate::listen_flow::ListenInput::AudioSamples(
+                                crate::listen_flow::pcm_bytes_to_i16(&bytes),
+                            )
+                        }
+                        crate::operation::InputData::Screenshot(_) => {
+                            crate::listen_flow::ListenInput::AudioSamples(Vec::new())
+                        }
+                    };
+                    let s = Arc::clone(&app.state::<Arc<crate::settings_store::SettingsState>>());
+                    let k = Arc::clone(&app.state::<Arc<crate::KeyRuntimeState>>());
+                    let m = Arc::clone(&app.state::<Arc<crate::models_ui::ModelsRuntimeState>>());
                     controller.runtime().spawn(async move {
-                        run_fake_operation(c, handle, Some(last), FakePipelineConfig::default())
+                        crate::listen_flow::run_listen_operation(c, handle, s, k, m, listen_input)
                             .await;
                     });
                 }
@@ -413,6 +445,9 @@ fn dispatch_action(
         }
         HotkeyAction::Panic => {
             crate::overlay::hide_settings_window(app);
+            // Stop capture AND wipe the real audio ring buffer immediately.
+            app.state::<Arc<crate::audio::loopback::AudioControl>>()
+                .set_enabled(false);
             crate::panic::trigger_panic(controller);
             log_hotkey_latency(action, pressed_at);
         }
@@ -446,6 +481,7 @@ fn log_hotkey_latency(action: HotkeyAction, pressed_at: Instant) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pipeline::{run_fake_operation, FakePipelineConfig};
 
     struct FakeRegistrar {
         refuse: Option<String>,
