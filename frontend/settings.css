@@ -222,6 +222,126 @@ button.secondary.active-filter {
   color: var(--text);
 }
 
+.permanent-note {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 7px 10px;
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.key-slot-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+
+.key-slot-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.key-slot-title {
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.badge {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.badge.ok,
+.badge.set {
+  color: var(--accent);
+  border-color: rgba(110, 231, 183, 0.45);
+}
+
+.badge.invalid {
+  color: var(--bad);
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+.badge.cooling {
+  color: var(--warn);
+  border-color: rgba(251, 191, 36, 0.45);
+}
+
+.key-slot-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.key-slot-row select,
+.key-slot-row input[type="text"],
+.key-slot-row input[type="password"] {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font: 12px "Segoe UI", system-ui, sans-serif;
+}
+
+.key-slot-row input[type="text"],
+.key-slot-row input[type="password"] {
+  flex: 1 1 180px;
+  min-width: 140px;
+}
+
+.key-slot-meta-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+button.danger {
+  background: var(--surface);
+  color: var(--bad);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  border-radius: 6px;
+  padding: 5px 10px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+button.danger:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.slot-msg {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.slot-msg.ok {
+  color: var(--accent);
+}
+
+.slot-msg.err {
+  color: var(--bad);
+}
+
 [hidden] {
   display: none !important;
 }

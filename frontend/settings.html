@@ -17,6 +17,7 @@
 
     <nav class="tabs" role="tablist">
       <button type="button" class="tab active" data-tab="hotkeys">Hotkeys</button>
+      <button type="button" class="tab" data-tab="keys">Keys</button>
       <button type="button" class="tab" data-tab="display">Display</button>
       <button type="button" class="tab" data-tab="audio">Audio</button>
       <button type="button" class="tab" data-tab="logs">Logs</button>
@@ -31,6 +32,18 @@
         <div class="actions">
           <button id="reset-hotkeys" type="button" class="secondary">Reset defaults</button>
         </div>
+      </section>
+
+      <section id="tab-keys" class="panel" hidden>
+        <p class="note permanent-note"><strong>Groq is required for Listen and web search.</strong> Gemini is an optional fallback for chat and vision only.</p>
+        <p class="note permanent-note">Groq rate limits apply per organization, not per key. Several keys from the same Groq account share one quota, so rotating between them does not help. Failover helps only with keys from different Groq organizations, or with a key from another provider (Gemini).</p>
+        <p id="keystore-error" class="msg" hidden></p>
+        <div id="key-slots-list"></div>
+        <div class="actions">
+          <button id="reset-key-slots" type="button" class="secondary">Reset defaults</button>
+          <span class="note" style="margin:0;align-self:center;">Resets provider, enabled, and base URL only — saved keys are not deleted.</span>
+        </div>
+        <p id="keys-msg" class="msg ok" hidden></p>
       </section>
 
       <section id="tab-display" class="panel" hidden>

@@ -6,6 +6,7 @@ use crate::defaults::{
     MIN_BUFFER_SECS,
 };
 use crate::hotkeys::{default_bindings, HotkeyAction};
+use crate::providers::ProviderId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -64,12 +65,58 @@ impl AudioSettings {
     }
 }
 
+/// Non-secret metadata for one API key slot. The secret key itself lives ONLY in Windows
+/// Credential Manager (`keystore.rs`) and NEVER in `settings.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct KeySlotMeta {
+    pub slot: u8,
+    pub provider: ProviderId,
+    pub enabled: bool,
+    pub base_url: Option<String>,
+}
+
+impl Default for KeySlotMeta {
+    fn default() -> Self {
+        Self {
+            slot: 1,
+            provider: ProviderId::Groq,
+            enabled: true,
+            base_url: None,
+        }
+    }
+}
+
+pub fn default_key_slots() -> Vec<KeySlotMeta> {
+    vec![
+        KeySlotMeta {
+            slot: 1,
+            provider: ProviderId::Groq,
+            enabled: true,
+            base_url: None,
+        },
+        KeySlotMeta {
+            slot: 2,
+            provider: ProviderId::Groq,
+            enabled: true,
+            base_url: None,
+        },
+        KeySlotMeta {
+            slot: 3,
+            provider: ProviderId::Gemini,
+            enabled: true,
+            base_url: None,
+        },
+    ]
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub hotkeys: BTreeMap<String, String>,
     pub display: DisplaySettings,
     pub audio: AudioSettings,
+    pub key_slots: Vec<KeySlotMeta>,
 }
 
 impl Default for Settings {
@@ -82,12 +129,14 @@ impl Default for Settings {
             hotkeys,
             display: DisplaySettings::default(),
             audio: AudioSettings::default(),
+            key_slots: default_key_slots(),
         }
     }
 }
 
 impl Settings {
-    /// Clamps numeric fields and restores any missing or blank hotkey to its default.
+    /// Clamps numeric fields, restores any missing or blank hotkey to its default, and keeps
+    /// key slot metadata normalized to slots 1..=3.
     pub fn sanitize(&mut self) {
         self.display.clamp();
         self.audio.clamp();
@@ -102,6 +151,27 @@ impl Settings {
                 self.hotkeys.insert(key, action.default_combo().to_string());
             }
         }
+        let defaults = default_key_slots();
+        let mut normalized = Vec::with_capacity(3);
+        for def in defaults {
+            if let Some(existing) = self.key_slots.iter().find(|s| s.slot == def.slot) {
+                let base_url = existing
+                    .base_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                normalized.push(KeySlotMeta {
+                    slot: def.slot,
+                    provider: existing.provider,
+                    enabled: existing.enabled,
+                    base_url,
+                });
+            } else {
+                normalized.push(def);
+            }
+        }
+        self.key_slots = normalized;
     }
 
     pub fn hotkey_map(&self) -> BTreeMap<HotkeyAction, String> {
@@ -247,6 +317,25 @@ mod tests {
 
         assert_eq!(load_from(&path).audio.buffer_secs, 90);
         assert!(!path.with_extension("json.tmp").exists());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn legacy_settings_without_key_slots_loads_three_defaults_and_no_secret_fields() {
+        let path = temp_path("legacy.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            r#"{"display":{"fontSizePx":18},"audio":{"bufferSecs":30}}"#,
+        )
+        .unwrap();
+        let loaded = load_from(&path);
+        assert_eq!(loaded.key_slots.len(), 3);
+        assert_eq!(loaded.key_slots[0].provider, ProviderId::Groq);
+        assert_eq!(loaded.key_slots[1].provider, ProviderId::Groq);
+        assert_eq!(loaded.key_slots[2].provider, ProviderId::Gemini);
+        let serialized = serde_json::to_string(&loaded).unwrap();
+        assert!(!serialized.contains("apiKey"));
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

@@ -47,6 +47,8 @@ pub fn is_allowed_field(name: &str) -> bool {
             | "answer_len"
             | "source_count"
             | "count"
+            | "slot"
+            | "provider"
             | "cancelled_op_id"
             | "error"
     )

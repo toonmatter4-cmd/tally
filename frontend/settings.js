@@ -127,6 +127,229 @@
       });
   });
 
+  // ---- Keys tab ----
+  var lastSlotMsgs = {};
+
+  function makeInfoTip(text) {
+    var tip = document.createElement('span');
+    tip.className = 'info';
+    tip.setAttribute('data-tip', text);
+    tip.textContent = 'i';
+    return tip;
+  }
+
+  function renderKeySlots(slots, storeError) {
+    var errEl = $('keystore-error');
+    if (storeError) {
+      errEl.hidden = false;
+      errEl.textContent = storeError;
+    } else {
+      errEl.hidden = true;
+      errEl.textContent = '';
+    }
+
+    var list = $('key-slots-list');
+    list.innerHTML = '';
+    (slots || []).forEach(function (s) {
+      var card = document.createElement('div');
+      card.className = 'key-slot-card';
+
+      var head = document.createElement('div');
+      head.className = 'key-slot-head';
+
+      var title = document.createElement('div');
+      title.className = 'key-slot-title';
+      title.textContent = 'Slot ' + s.slot;
+
+      var stateBadge = document.createElement('span');
+      stateBadge.className = 'badge' + (s.hasKey ? ' set' : '');
+      stateBadge.textContent = s.hasKey ? 'set · ' + s.maskedTail : 'not set';
+      title.appendChild(stateBadge);
+
+      var healthBadge = document.createElement('span');
+      healthBadge.className = 'badge ' + s.health;
+      healthBadge.textContent = s.health;
+      title.appendChild(healthBadge);
+
+      var enabledLabel = document.createElement('label');
+      enabledLabel.className = 'key-slot-meta-label';
+      var enabledBox = document.createElement('input');
+      enabledBox.type = 'checkbox';
+      enabledBox.checked = Boolean(s.enabled);
+      enabledLabel.appendChild(enabledBox);
+      enabledLabel.appendChild(document.createTextNode('Enabled '));
+      enabledLabel.appendChild(makeInfoTip('Turn off to skip this slot without deleting its key.'));
+
+      head.appendChild(title);
+      head.appendChild(enabledLabel);
+      card.appendChild(head);
+
+      var metaRow = document.createElement('div');
+      metaRow.className = 'key-slot-row';
+
+      var providerLabel = document.createElement('span');
+      providerLabel.className = 'key-slot-meta-label';
+      providerLabel.textContent = 'Provider ';
+      providerLabel.appendChild(makeInfoTip('Choose Groq (primary: STT, chat, vision, web) or Gemini (optional chat/vision fallback).'));
+
+      var providerSel = document.createElement('select');
+      ['groq', 'gemini'].forEach(function (p) {
+        var opt = document.createElement('option');
+        opt.value = p;
+        opt.textContent = p === 'groq' ? 'Groq' : 'Gemini';
+        if (s.provider === p) opt.selected = true;
+        providerSel.appendChild(opt);
+      });
+
+      var urlInput = document.createElement('input');
+      urlInput.type = 'text';
+      urlInput.placeholder = 'Optional base URL (leave blank for default)';
+      urlInput.value = s.baseUrl || '';
+
+      var saveMetaBtn = document.createElement('button');
+      saveMetaBtn.type = 'button';
+      saveMetaBtn.className = 'secondary';
+      saveMetaBtn.textContent = 'Save slot';
+
+      metaRow.appendChild(providerLabel);
+      metaRow.appendChild(providerSel);
+      metaRow.appendChild(urlInput);
+      metaRow.appendChild(makeInfoTip('Optional custom endpoint for testing. Changing provider or base URL resets this slot\'s health.'));
+      metaRow.appendChild(saveMetaBtn);
+      card.appendChild(metaRow);
+
+      var keyRow = document.createElement('div');
+      keyRow.className = 'key-slot-row';
+
+      var keyInput = document.createElement('input');
+      keyInput.type = 'password';
+      keyInput.autocomplete = 'off';
+      keyInput.placeholder = s.hasKey ? 'Enter new key to replace saved key…' : 'Paste API key…';
+
+      var saveKeyBtn = document.createElement('button');
+      saveKeyBtn.type = 'button';
+      saveKeyBtn.className = 'secondary';
+      saveKeyBtn.textContent = 'Save key';
+
+      var testBtn = document.createElement('button');
+      testBtn.type = 'button';
+      testBtn.className = 'secondary';
+      testBtn.textContent = 'Test';
+      testBtn.disabled = !s.hasKey;
+
+      var removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'danger';
+      removeBtn.textContent = 'Remove key';
+      removeBtn.disabled = !s.hasKey;
+
+      keyRow.appendChild(keyInput);
+      keyRow.appendChild(makeInfoTip('Stored only in Windows Credential Manager. Never saved to settings.json, never sent back here, and never logged.'));
+      keyRow.appendChild(saveKeyBtn);
+      keyRow.appendChild(testBtn);
+      keyRow.appendChild(removeBtn);
+      card.appendChild(keyRow);
+
+      var slotMsg = document.createElement('p');
+      var savedMsg = lastSlotMsgs[s.slot];
+      slotMsg.className = 'slot-msg' + (savedMsg ? (savedMsg.ok ? ' ok' : ' err') : '');
+      slotMsg.hidden = !savedMsg;
+      slotMsg.textContent = savedMsg ? savedMsg.text : '';
+      card.appendChild(slotMsg);
+
+      function setSlotMsg(text, ok) {
+        if (text) {
+          lastSlotMsgs[s.slot] = { text: text, ok: Boolean(ok) };
+        } else {
+          delete lastSlotMsgs[s.slot];
+        }
+        slotMsg.hidden = !text;
+        slotMsg.textContent = text || '';
+        slotMsg.className = 'slot-msg' + (ok ? ' ok' : ' err');
+      }
+
+      saveMetaBtn.addEventListener('click', function () {
+        invoke('save_key_slot_meta', {
+          slot: s.slot,
+          provider: providerSel.value,
+          enabled: Boolean(enabledBox.checked),
+          baseUrl: urlInput.value.trim() || null,
+        })
+          .then(function (updated) {
+            lastSlotMsgs[s.slot] = { text: 'Slot settings saved.', ok: true };
+            renderKeySlots(updated, null);
+            showMsg('keys-msg', 'Slot ' + s.slot + ' settings saved.', true);
+          })
+          .catch(function (err) {
+            setSlotMsg(String(err), false);
+          });
+      });
+
+      enabledBox.addEventListener('change', function () {
+        saveMetaBtn.click();
+      });
+
+      saveKeyBtn.addEventListener('click', function () {
+        var val = keyInput.value;
+        keyInput.value = '';
+        if (!val || !val.trim()) {
+          setSlotMsg('Paste an API key first.', false);
+          return;
+        }
+        invoke('save_api_key', { slot: s.slot, apiKey: val })
+          .then(function (updated) {
+            lastSlotMsgs[s.slot] = { text: 'Saved to Windows Credential Manager.', ok: true };
+            renderKeySlots(updated, null);
+            showMsg('keys-msg', 'Slot ' + s.slot + ' key saved to Windows Credential Manager.', true);
+          })
+          .catch(function (err) {
+            setSlotMsg(String(err), false);
+          });
+      });
+
+      removeBtn.addEventListener('click', function () {
+        invoke('remove_api_key', { slot: s.slot })
+          .then(function (updated) {
+            lastSlotMsgs[s.slot] = { text: 'Key removed from Windows Credential Manager.', ok: true };
+            renderKeySlots(updated, null);
+            showMsg('keys-msg', 'Slot ' + s.slot + ' key removed from Windows Credential Manager.', true);
+          })
+          .catch(function (err) {
+            setSlotMsg(String(err), false);
+          });
+      });
+
+      testBtn.addEventListener('click', function () {
+        testBtn.disabled = true;
+        setSlotMsg('Checking key via models list…', true);
+        invoke('test_key_slot', { slot: s.slot })
+          .then(function (res) {
+            lastSlotMsgs[s.slot] = { text: res.message, ok: res.ok };
+            renderKeySlots(res.slots, null);
+            showMsg('keys-msg', 'Slot ' + s.slot + ': ' + res.message, res.ok);
+          })
+          .catch(function (err) {
+            testBtn.disabled = !s.hasKey;
+            setSlotMsg(String(err), false);
+          });
+      });
+
+      list.appendChild(card);
+    });
+    window.TallyTooltips.initTooltips(document);
+  }
+
+  $('reset-key-slots').addEventListener('click', function () {
+    invoke('reset_key_slots_defaults')
+      .then(function (updated) {
+        renderKeySlots(updated, null);
+        showMsg('keys-msg', 'Slot settings reset to defaults. Saved keys were kept.', true);
+      })
+      .catch(function (err) {
+        showMsg('keys-msg', String(err), false);
+      });
+  });
+
   // ---- Display tab ----
   function syncDisplayControls(display) {
     $('font-size').value = display.fontSizePx;
@@ -297,6 +520,7 @@
     invoke('get_settings')
       .then(function (resp) {
         renderHotkeys(resp.actions);
+        renderKeySlots(resp.keySlots, resp.keystoreError);
         syncDisplayControls(resp.settings.display);
         syncAudioControls(resp.settings.audio);
         $('about-version').textContent = resp.version;

@@ -74,11 +74,23 @@ impl GeminiAdapter {
     /// Extracts visible answer text from a Gemini response, explicitly skipping `thought: true`
     /// parts.
     pub fn parse_response_text(body: &str) -> Result<String, ProviderError> {
+        let (text, _) = Self::parse_response_event(body)?;
+        Ok(text)
+    }
+
+    /// Extracts visible answer text and whether any candidate carried a `finishReason` (which
+    /// marks the end of a Gemini SSE stream, since Gemini does not emit `data: [DONE]`).
+    pub fn parse_response_event(body: &str) -> Result<(String, bool), ProviderError> {
         let v: Value = serde_json::from_str(body).map_err(|_| ProviderError::MalformedResponse)?;
-        let parts = v
+        let candidate = v
             .get("candidates")
             .and_then(Value::as_array)
-            .and_then(|c| c.first())
+            .and_then(|c| c.first());
+        let has_finish = candidate
+            .and_then(|c| c.get("finishReason"))
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty());
+        let parts = candidate
             .and_then(|c| c.get("content"))
             .and_then(|c| c.get("parts"))
             .and_then(Value::as_array);
@@ -93,7 +105,7 @@ impl GeminiAdapter {
                 }
             }
         }
-        Ok(out)
+        Ok((out, has_finish))
     }
 
     pub async fn list_models(&self, ctx: &CallContext) -> Result<Vec<ModelInfo>, ProviderError> {
@@ -200,6 +212,7 @@ impl GeminiAdapter {
 
         let mut parser = SseParser::new();
         let mut full_text = String::new();
+        let mut saw_finish = false;
         let mut stream = resp.bytes_stream();
         loop {
             let next = tokio::select! {
@@ -224,7 +237,10 @@ impl GeminiAdapter {
             let chunk_str = String::from_utf8_lossy(&bytes);
             for ev in parser.feed(&chunk_str) {
                 if let SseEvent::Data(data) = ev {
-                    let delta = Self::parse_response_text(&data)?;
+                    let (delta, has_finish) = Self::parse_response_event(&data)?;
+                    if has_finish {
+                        saw_finish = true;
+                    }
                     if !delta.is_empty() {
                         full_text.push_str(&delta);
                         on_delta(&delta);
@@ -234,12 +250,18 @@ impl GeminiAdapter {
         }
         for ev in parser.finish() {
             if let SseEvent::Data(data) = ev {
-                let delta = Self::parse_response_text(&data)?;
+                let (delta, has_finish) = Self::parse_response_event(&data)?;
+                if has_finish {
+                    saw_finish = true;
+                }
                 if !delta.is_empty() {
                     full_text.push_str(&delta);
                     on_delta(&delta);
                 }
             }
+        }
+        if !saw_finish {
+            return Err(ProviderError::MalformedResponse);
         }
         Ok(ChatResponse {
             text: full_text,
@@ -441,6 +463,25 @@ mod tests {
             adapter.list_models(&ctx).await.unwrap_err(),
             ProviderError::MalformedResponse
         );
+
+        // Malformed SSE stream -> MalformedResponse
+        server.set(GeminiMode::MalformedStream);
+        assert_eq!(
+            adapter.chat_stream(&ctx, &req, |_| {}).await.unwrap_err(),
+            ProviderError::MalformedResponse
+        );
+
+        // Mid-stream disconnect (no finishReason) -> MalformedResponse (partial delta still seen)
+        server.set(GeminiMode::MidStreamDisconnect);
+        let mut partial = String::new();
+        assert_eq!(
+            adapter
+                .chat_stream(&ctx, &req, |d| partial.push_str(d))
+                .await
+                .unwrap_err(),
+            ProviderError::MalformedResponse
+        );
+        assert_eq!(partial, "- Partial");
 
         // Stream stall -> TimedOut & cancel mid-stream -> Cancelled
         let (stall_url, stop) = start_stalling_sse_server(

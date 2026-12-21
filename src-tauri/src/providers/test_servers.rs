@@ -220,6 +220,8 @@ pub enum GeminiMode {
     BadParameter,
     CapabilityUnsupported,
     ServerError,
+    MalformedStream,
+    MidStreamDisconnect,
     Redirect,
     Slow(Duration),
 }
@@ -272,6 +274,7 @@ async fn gem_generate(State(s): State<GeminiState>) -> Response {
         GeminiMode::ServerError => {
             (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({}))).into_response()
         }
+        GeminiMode::MalformedStream | GeminiMode::MidStreamDisconnect => gem_ok_json(),
         GeminiMode::Redirect => Response::builder()
             .status(StatusCode::FOUND)
             .header("location", "http://127.0.0.1:1/leak")
@@ -305,6 +308,18 @@ fn gem_ok_json() -> Response {
 async fn gem_stream(State(s): State<GeminiState>) -> Response {
     match s.get() {
         GeminiMode::Unauthorized => (StatusCode::UNAUTHORIZED, Json(json!({}))).into_response(),
+        GeminiMode::MalformedStream => Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "text/event-stream")
+            .body(Body::from("data: {broken json\n\n"))
+            .unwrap(),
+        GeminiMode::MidStreamDisconnect => Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "text/event-stream")
+            .body(Body::from(
+                "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"- Partial\"}]}}]}\n\n",
+            ))
+            .unwrap(),
         GeminiMode::Slow(d) => {
             tokio::time::sleep(d).await;
             gem_ok_sse()
@@ -314,7 +329,7 @@ async fn gem_stream(State(s): State<GeminiState>) -> Response {
 }
 
 fn gem_ok_sse() -> Response {
-    let body = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"HIDE\"},{\"text\":\"- Gem 1 \"}]}}]}\n\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Gem 2\"}]}}]}\n\n";
+    let body = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"HIDE\"},{\"text\":\"- Gem 1 \"}]}}]}\n\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Gem 2\"}]},\"finishReason\":\"STOP\"}]}\n\n";
     Response::builder()
         .status(StatusCode::OK)
         .header("content-type", "text/event-stream")

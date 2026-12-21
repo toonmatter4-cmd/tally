@@ -17,6 +17,7 @@ mod hit_test;
 mod hotkeys;
 #[allow(dead_code)] // wired into UI & live chain in 2F–2H
 mod key_pool;
+mod keystore;
 mod log;
 mod operation;
 mod overlay;
@@ -30,14 +31,23 @@ mod status;
 use diag::{lock, Shared};
 use hit_test::Rect;
 use hotkeys::{HotkeyAction, HotkeyState};
+use key_pool::{KeyPool, SlotConfig};
+use keystore::{mask_key_tail, scrub_secret, validate_slot, KeyStore, WinCredentialStore};
 use log::{LogEntry, LogRing, RingLayer};
 use operation::OperationController;
 use overlay::TauriSink;
+use providers::gemini::GeminiAdapter;
+use providers::groq::GroqAdapter;
+use providers::{CallContext, ProviderError, ProviderId};
 use serde::Serialize;
-use settings_store::{AudioSettings, DisplaySettings, Settings, SettingsState};
+use settings_store::{AudioSettings, DisplaySettings, KeySlotMeta, Settings, SettingsState};
 use status::StatusPayload;
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant as StdInstant};
 use tauri::{Emitter, Manager, WindowEvent};
+use tokio::time::Instant as TokioInstant;
+use tokio_util::sync::CancellationToken;
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::EnvFilter;
 
@@ -61,19 +71,109 @@ struct HotkeyEntry {
     default_combo: &'static str,
 }
 
+/// Safe view of one key slot sent to the Settings UI. Contains NO raw API key field.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KeySlotView {
+    slot: u8,
+    provider: ProviderId,
+    enabled: bool,
+    base_url: Option<String>,
+    has_key: bool,
+    key_state: &'static str,
+    masked_tail: String,
+    health: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KeyTestResult {
+    slot: u8,
+    ok: bool,
+    message: String,
+    slots: Vec<KeySlotView>,
+}
+
+struct KeyRuntimeState {
+    store: Arc<dyn KeyStore>,
+    pool: Mutex<KeyPool>,
+    groq: GroqAdapter,
+    gemini: GeminiAdapter,
+    store_error: Mutex<Option<String>>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SettingsResponse {
     settings: Settings,
     actions: Vec<HotkeyEntry>,
+    key_slots: Vec<KeySlotView>,
+    keystore_error: Option<String>,
     version: &'static str,
     protection_affinity: u32,
     limitation: &'static str,
 }
 
+fn build_key_slot_views(
+    settings_state: &SettingsState,
+    keys: &KeyRuntimeState,
+) -> (Vec<KeySlotView>, Option<String>) {
+    let metas = lock(&settings_state.settings).key_slots.clone();
+    let pool = lock(&keys.pool);
+    let now = TokioInstant::now();
+    let mut store_err = lock(&keys.store_error).clone();
+    let mut views = Vec::with_capacity(metas.len());
+    for meta in metas {
+        let (has_key, masked_tail) = match keys.store.get(meta.slot) {
+            Ok(Some(secret)) => (true, mask_key_tail(&secret)),
+            Ok(None) => (false, String::new()),
+            Err(e) => {
+                store_err = Some(e.to_string());
+                (false, String::new())
+            }
+        };
+        views.push(KeySlotView {
+            slot: meta.slot,
+            provider: meta.provider,
+            enabled: meta.enabled,
+            base_url: meta.base_url,
+            has_key,
+            key_state: if has_key { "set" } else { "not set" },
+            masked_tail,
+            health: pool.slot_status_label(meta.slot, now),
+        });
+    }
+    (views, store_err)
+}
+
+fn hydrate_slot_in_pool(keys: &KeyRuntimeState, meta: &KeySlotMeta) -> Result<(), String> {
+    let secret = match keys.store.get(meta.slot) {
+        Ok(Some(s)) => {
+            *lock(&keys.store_error) = None;
+            s
+        }
+        Ok(None) => String::new(),
+        Err(e) => {
+            let msg = e.to_string();
+            *lock(&keys.store_error) = Some(msg.clone());
+            return Err(msg);
+        }
+    };
+    lock(&keys.pool).upsert_slot(SlotConfig {
+        slot: meta.slot,
+        provider: meta.provider,
+        enabled: meta.enabled,
+        api_key: secret,
+        base_url: meta.base_url.clone(),
+        model_overrides: BTreeMap::new(),
+    });
+    Ok(())
+}
+
 fn build_settings_response(app: &tauri::AppHandle) -> SettingsResponse {
     let s_state = app.state::<Arc<SettingsState>>();
     let hk_state = app.state::<Arc<HotkeyState>>();
+    let key_state = app.state::<Arc<KeyRuntimeState>>();
     let settings = lock(&s_state.settings).clone();
     let bindings = lock(&hk_state.bindings);
     let actions = HotkeyAction::ALL
@@ -88,9 +188,12 @@ fn build_settings_response(app: &tauri::AppHandle) -> SettingsResponse {
             default_combo: a.default_combo(),
         })
         .collect();
+    let (key_slots, keystore_error) = build_key_slot_views(&s_state, &key_state);
     SettingsResponse {
         settings,
         actions,
+        key_slots,
+        keystore_error,
         version: env!("CARGO_PKG_VERSION"),
         protection_affinity: overlay::settings_protection_affinity(app),
         limitation: PHASE1_LIMITATION,
@@ -199,6 +302,267 @@ fn reset_all_hotkeys(app: tauri::AppHandle) -> Result<SettingsResponse, String> 
 }
 
 #[tauri::command]
+fn get_key_slots(
+    settings_state: tauri::State<'_, Arc<SettingsState>>,
+    keys: tauri::State<'_, Arc<KeyRuntimeState>>,
+) -> Vec<KeySlotView> {
+    build_key_slot_views(&settings_state, &keys).0
+}
+
+#[tauri::command]
+fn save_key_slot_meta(
+    settings_state: tauri::State<'_, Arc<SettingsState>>,
+    keys: tauri::State<'_, Arc<KeyRuntimeState>>,
+    slot: u8,
+    provider: ProviderId,
+    enabled: bool,
+    base_url: Option<String>,
+) -> Result<Vec<KeySlotView>, String> {
+    validate_slot(slot).map_err(|e| e.to_string())?;
+    let cleaned_url = base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let meta = KeySlotMeta {
+        slot,
+        provider,
+        enabled,
+        base_url: cleaned_url,
+    };
+    let saved = {
+        let mut s = lock(&settings_state.settings);
+        if let Some(existing) = s.key_slots.iter_mut().find(|k| k.slot == slot) {
+            *existing = meta.clone();
+        } else {
+            s.key_slots.push(meta.clone());
+        }
+        s.sanitize();
+        s.clone()
+    };
+    settings_store::save_to(&settings_state.path, &saved)?;
+    // Re-hydrate pool: changing provider or base_url resets invalid/cooldown state automatically.
+    let _ = hydrate_slot_in_pool(&keys, &meta);
+    tracing::info!(
+        action = "save_key_slot_meta",
+        slot = slot,
+        provider = provider.display_name(),
+        "updated key slot metadata"
+    );
+    Ok(build_key_slot_views(&settings_state, &keys).0)
+}
+
+#[tauri::command]
+fn save_api_key(
+    settings_state: tauri::State<'_, Arc<SettingsState>>,
+    keys: tauri::State<'_, Arc<KeyRuntimeState>>,
+    slot: u8,
+    api_key: String,
+) -> Result<Vec<KeySlotView>, String> {
+    validate_slot(slot).map_err(|e| e.to_string())?;
+    let trimmed = api_key.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("API key cannot be empty.".to_string());
+    }
+    keys.store.set(slot, &trimmed).map_err(|e| e.to_string())?;
+    *lock(&keys.store_error) = None;
+    let meta = lock(&settings_state.settings)
+        .key_slots
+        .iter()
+        .find(|k| k.slot == slot)
+        .cloned()
+        .ok_or_else(|| "Unknown key slot.".to_string())?;
+    lock(&keys.pool).upsert_slot(SlotConfig {
+        slot: meta.slot,
+        provider: meta.provider,
+        enabled: meta.enabled,
+        api_key: trimmed,
+        base_url: meta.base_url.clone(),
+        model_overrides: BTreeMap::new(),
+    });
+    tracing::info!(
+        action = "save_api_key",
+        slot = slot,
+        provider = meta.provider.display_name(),
+        "saved api key to Credential Manager"
+    );
+    Ok(build_key_slot_views(&settings_state, &keys).0)
+}
+
+#[tauri::command]
+fn remove_api_key(
+    settings_state: tauri::State<'_, Arc<SettingsState>>,
+    keys: tauri::State<'_, Arc<KeyRuntimeState>>,
+    slot: u8,
+) -> Result<Vec<KeySlotView>, String> {
+    validate_slot(slot).map_err(|e| e.to_string())?;
+    keys.store.delete(slot).map_err(|e| e.to_string())?;
+    *lock(&keys.store_error) = None;
+    let meta = lock(&settings_state.settings)
+        .key_slots
+        .iter()
+        .find(|k| k.slot == slot)
+        .cloned()
+        .ok_or_else(|| "Unknown key slot.".to_string())?;
+    lock(&keys.pool).upsert_slot(SlotConfig {
+        slot: meta.slot,
+        provider: meta.provider,
+        enabled: meta.enabled,
+        api_key: String::new(),
+        base_url: meta.base_url.clone(),
+        model_overrides: BTreeMap::new(),
+    });
+    tracing::info!(
+        action = "remove_api_key",
+        slot = slot,
+        provider = meta.provider.display_name(),
+        "removed api key from Credential Manager"
+    );
+    Ok(build_key_slot_views(&settings_state, &keys).0)
+}
+
+/// Resets ONLY non-secret slot metadata (provider, enabled, base URL). Never deletes saved keys.
+#[tauri::command]
+fn reset_key_slots_defaults(
+    settings_state: tauri::State<'_, Arc<SettingsState>>,
+    keys: tauri::State<'_, Arc<KeyRuntimeState>>,
+) -> Result<Vec<KeySlotView>, String> {
+    let saved = {
+        let mut s = lock(&settings_state.settings);
+        s.key_slots = settings_store::default_key_slots();
+        s.sanitize();
+        s.clone()
+    };
+    settings_store::save_to(&settings_state.path, &saved)?;
+    for meta in &saved.key_slots {
+        let _ = hydrate_slot_in_pool(&keys, meta);
+    }
+    tracing::info!(
+        action = "reset_key_slots_defaults",
+        "reset key slot metadata without deleting keys"
+    );
+    Ok(build_key_slot_views(&settings_state, &keys).0)
+}
+
+/// Tests a saved API key using ONLY the provider's models list endpoint.
+/// For Gemini, makes NO generate call (no Gemini model is approved yet) and states clearly that
+/// it checked the key only.
+#[tauri::command]
+async fn test_key_slot(
+    settings_state: tauri::State<'_, Arc<SettingsState>>,
+    keys: tauri::State<'_, Arc<KeyRuntimeState>>,
+    slot: u8,
+) -> Result<KeyTestResult, String> {
+    validate_slot(slot).map_err(|e| e.to_string())?;
+    let meta = lock(&settings_state.settings)
+        .key_slots
+        .iter()
+        .find(|k| k.slot == slot)
+        .cloned()
+        .ok_or_else(|| "Unknown key slot.".to_string())?;
+    let secret = keys
+        .store
+        .get(slot)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "No key saved in this slot yet.".to_string())?;
+    let ctx = CallContext {
+        api_key: secret.clone(),
+        base_url: meta.base_url.clone(),
+        timeout: Duration::from_secs(10),
+        cancel: CancellationToken::new(),
+    };
+    let start = StdInstant::now();
+    let res = match meta.provider {
+        ProviderId::Groq => keys.groq.list_models(&ctx).await,
+        ProviderId::Gemini => keys.gemini.list_models(&ctx).await,
+    };
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+    let (ok, message) = match res {
+        Ok(models) => {
+            let count = models.len();
+            tracing::info!(
+                action = "test_key_slot",
+                slot = slot,
+                provider = meta.provider.display_name(),
+                latency_ms = elapsed_ms,
+                count = count,
+                "key test succeeded"
+            );
+            let msg = match meta.provider {
+                ProviderId::Gemini => format!(
+                    "Key OK — checked key only via models list (no Gemini model approved yet). {count} models visible."
+                ),
+                ProviderId::Groq => {
+                    format!("Key OK (checked via models list). {count} models visible.")
+                }
+            };
+            (true, msg)
+        }
+        Err(ProviderError::Unauthorized) => {
+            lock(&keys.pool).mark_invalid(slot);
+            tracing::warn!(
+                action = "test_key_slot",
+                slot = slot,
+                provider = meta.provider.display_name(),
+                latency_ms = elapsed_ms,
+                error = "unauthorized",
+                "key test rejected"
+            );
+            (
+                false,
+                "Key rejected (401/403). Check the key in this slot.".to_string(),
+            )
+        }
+        Err(ProviderError::RateLimited { retry_after_secs }) => {
+            let secs = retry_after_secs.unwrap_or(key_pool::DEFAULT_COOLDOWN_SECS);
+            tracing::warn!(
+                action = "test_key_slot",
+                slot = slot,
+                provider = meta.provider.display_name(),
+                latency_ms = elapsed_ms,
+                error = "rate_limited",
+                "key test rate limited"
+            );
+            (false, format!("Rate-limited (429). Retry in ~{secs}s."))
+        }
+        Err(ProviderError::TimedOut) => {
+            tracing::warn!(
+                action = "test_key_slot",
+                slot = slot,
+                provider = meta.provider.display_name(),
+                latency_ms = elapsed_ms,
+                error = "timeout",
+                "key test timed out"
+            );
+            (
+                false,
+                "Timed out reaching provider models list.".to_string(),
+            )
+        }
+        Err(err) => {
+            let raw = format!("{err:?}");
+            let safe = scrub_secret(&raw, &secret);
+            tracing::warn!(
+                action = "test_key_slot",
+                slot = slot,
+                provider = meta.provider.display_name(),
+                latency_ms = elapsed_ms,
+                error = %safe,
+                "key test failed"
+            );
+            (false, format!("Couldn't verify key: {safe}"))
+        }
+    };
+    let slots = build_key_slot_views(&settings_state, &keys).0;
+    Ok(KeyTestResult {
+        slot,
+        ok,
+        message,
+        slots,
+    })
+}
+
+#[tauri::command]
 fn get_logs(ring: tauri::State<'_, Arc<LogRing>>, level: String) -> Vec<LogEntry> {
     ring.entries(&level)
 }
@@ -286,6 +650,12 @@ fn main() {
             reset_all_hotkeys,
             get_logs,
             clear_logs,
+            get_key_slots,
+            save_key_slot_meta,
+            save_api_key,
+            remove_api_key,
+            reset_key_slots_defaults,
+            test_key_slot,
             hide_settings,
             quit_app
         ])
@@ -297,11 +667,35 @@ fn main() {
                 .app_config_dir()
                 .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default());
             let settings_state = Arc::new(SettingsState::load(config_dir.join("settings.json")));
-            {
-                let saved_hotkeys = lock(&settings_state.settings).hotkey_map();
+            let initial_slots = {
+                let s = lock(&settings_state.settings);
+                let saved_hotkeys = s.hotkey_map();
                 *lock(&hk_for_setup.bindings) = saved_hotkeys;
+                s.key_slots.clone()
+            };
+            let groq = GroqAdapter::new()
+                .map_err(|e| std::io::Error::other(format!("init Groq adapter: {e:?}")))?;
+            let gemini = GeminiAdapter::new()
+                .map_err(|e| std::io::Error::other(format!("init Gemini adapter: {e:?}")))?;
+            let key_runtime = Arc::new(KeyRuntimeState {
+                store: Arc::new(WinCredentialStore::new()),
+                pool: Mutex::new(KeyPool::new()),
+                groq,
+                gemini,
+                store_error: Mutex::new(None),
+            });
+            for meta in &initial_slots {
+                if let Err(err) = hydrate_slot_in_pool(&key_runtime, meta) {
+                    tracing::warn!(
+                        action = "hydrate_key_slot",
+                        slot = meta.slot,
+                        error = %err,
+                        "credential store read failed"
+                    );
+                }
             }
             app.manage(settings_state);
+            app.manage(key_runtime);
 
             if let Some(settings_win) = app.get_webview_window(overlay::SETTINGS_LABEL) {
                 let _ = overlay::harden_settings_window(&settings_win);

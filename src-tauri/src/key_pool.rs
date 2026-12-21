@@ -106,6 +106,30 @@ impl KeyPool {
         self.invalid_slots.insert(slot, true);
     }
 
+    /// Simple slot-level health label for the Settings > Keys UI (independent of model).
+    pub fn slot_status_label(&self, slot: u8, now: Instant) -> &'static str {
+        let has_key = self
+            .slots
+            .get(&slot)
+            .map(|c| !c.api_key.trim().is_empty())
+            .unwrap_or(false);
+        if !has_key {
+            return "empty";
+        }
+        if self.invalid_slots.get(&slot).copied().unwrap_or(false) {
+            return "invalid";
+        }
+        let cooling = self
+            .cooldowns
+            .iter()
+            .any(|((s, _), until)| *s == slot && *until > now);
+        if cooling {
+            "cooling"
+        } else {
+            "ok"
+        }
+    }
+
     pub fn mark_rate_limited(
         &mut self,
         slot: u8,
