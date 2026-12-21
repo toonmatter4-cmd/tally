@@ -294,15 +294,14 @@ impl OperationController {
         next
     }
 
-    pub fn cycle_profile(&self) -> String {
-        let (name, payload) = {
+    pub fn set_active_profile_name(&self, name: String) {
+        let payload = {
             let mut s = lock(&self.state);
-            s.profile_idx = (s.profile_idx + 1) % PLACEHOLDER_PROFILES.len();
-            (s.active_profile_name(), s.status_payload())
+            s.message = Some(format!("Profile: {name}"));
+            s.status_payload()
         };
-        tracing::info!(profile = %name, "profile cycled");
+        tracing::info!(profile = %name, "active profile updated");
         self.sink.emit_status(payload);
-        name
     }
 
     pub fn set_overlay_visible(&self, visible: bool) {

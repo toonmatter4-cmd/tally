@@ -34,6 +34,8 @@
       });
       if (target === 'models') {
         fetchModelsState();
+      } else if (target === 'profiles') {
+        fetchProfilesState();
       }
     });
   });
@@ -846,6 +848,222 @@
     renderLogs();
   });
 
+  // ---- Profiles tab ----
+  var profilesState = { profiles: [], activeProfile: 'Default' };
+  var selectedProfileIdx = 0;
+  var pendingConfirmAction = null;
+
+  function hideProfileConfirm() {
+    pendingConfirmAction = null;
+    $('profile-confirm').hidden = true;
+    $('profile-confirm-text').textContent = '';
+  }
+
+  function showProfileConfirm(text, onConfirm) {
+    pendingConfirmAction = onConfirm;
+    $('profile-confirm-text').textContent = text;
+    $('profile-confirm').hidden = false;
+  }
+
+  $('profile-confirm-no').addEventListener('click', hideProfileConfirm);
+  $('profile-confirm-yes').addEventListener('click', function () {
+    var fn = pendingConfirmAction;
+    hideProfileConfirm();
+    if (fn) fn();
+  });
+
+  function currentProfile() {
+    return profilesState.profiles[selectedProfileIdx] || null;
+  }
+
+  function readFormIntoCurrentProfile() {
+    var p = currentProfile();
+    if (!p) return;
+    p.name = ($('prof-name').value || '').trim() || 'Unnamed';
+    p.output = p.output || {};
+    p.output.format = $('prof-format').value === 'paragraph' ? 'paragraph' : 'bullets';
+    p.output.maxBullets = Number($('prof-max-bullets').value) || 4;
+    p.output.maxWordsPerBullet = Number($('prof-max-words').value) || 18;
+    p.output.leadWithAnswer = $('prof-lead').checked;
+    p.output.noIntro = $('prof-no-intro').checked;
+    p.output.extraInstructions = $('prof-extra').value || '';
+    p.web = p.web || {};
+    p.web.mode = $('prof-web-mode').value || 'auto';
+    p.web.preferRecent = $('prof-web-recent').checked;
+    p.web.showSources = $('prof-web-sources').checked;
+    p.see = p.see || {};
+    if (typeof p.see.webFollowUp !== 'boolean') p.see.webFollowUp = false;
+    p.see.preferScreenOverWeb = $('prof-see-prefer-screen').checked;
+    p.context = $('prof-context').value || '';
+  }
+
+  function renderProfileSelect() {
+    var sel = $('profile-select');
+    sel.innerHTML = '';
+    profilesState.profiles.forEach(function (p, idx) {
+      var opt = document.createElement('option');
+      opt.value = String(idx);
+      opt.textContent = p.name + (p.name === profilesState.activeProfile ? ' (active)' : '');
+      if (idx === selectedProfileIdx) opt.selected = true;
+      sel.appendChild(opt);
+    });
+    $('profile-delete').disabled = profilesState.profiles.length <= 1;
+  }
+
+  function renderProfileForm() {
+    var p = currentProfile();
+    if (!p) return;
+    var out = p.output || {};
+    var web = p.web || {};
+    var see = p.see || {};
+    $('prof-name').value = p.name || '';
+    $('prof-format').value = out.format === 'paragraph' ? 'paragraph' : 'bullets';
+    var mb = Number(out.maxBullets) || 4;
+    $('prof-max-bullets').value = String(mb);
+    $('prof-max-bullets-val').textContent = String(mb);
+    var mw = Number(out.maxWordsPerBullet) || 18;
+    $('prof-max-words').value = String(mw);
+    $('prof-max-words-val').textContent = String(mw);
+    $('prof-lead').checked = out.leadWithAnswer !== false;
+    $('prof-no-intro').checked = out.noIntro !== false;
+    $('prof-extra').value = out.extraInstructions || '';
+    $('prof-web-mode').value = web.mode || 'auto';
+    $('prof-web-recent').checked = web.preferRecent !== false;
+    $('prof-web-sources').checked = web.showSources !== false;
+    $('prof-see-prefer-screen').checked = see.preferScreenOverWeb !== false;
+    $('prof-context').value = p.context || '';
+    renderProfileSelect();
+  }
+
+  function applyProfilesResp(resp) {
+    profilesState.profiles = Array.isArray(resp.profiles) ? resp.profiles : [];
+    profilesState.activeProfile = resp.activeProfile || 'Default';
+    var idx = profilesState.profiles.findIndex(function (p) {
+      return p.name === profilesState.activeProfile;
+    });
+    selectedProfileIdx = idx >= 0 ? idx : 0;
+    renderProfileForm();
+    window.TallyTooltips.initTooltips(document);
+  }
+
+  function fetchProfilesState() {
+    hideProfileConfirm();
+    invoke('get_profiles_state')
+      .then(applyProfilesResp)
+      .catch(function (err) {
+        showMsg('profiles-msg', String(err), false);
+      });
+  }
+
+  $('profile-select').addEventListener('change', function () {
+    readFormIntoCurrentProfile();
+    selectedProfileIdx = Math.max(0, Number($('profile-select').value) || 0);
+    hideProfileConfirm();
+    renderProfileForm();
+  });
+
+  $('prof-max-bullets').addEventListener('input', function () {
+    $('prof-max-bullets-val').textContent = $('prof-max-bullets').value;
+  });
+
+  $('prof-max-words').addEventListener('input', function () {
+    $('prof-max-words-val').textContent = $('prof-max-words').value;
+  });
+
+  $('profile-new').addEventListener('click', function () {
+    readFormIntoCurrentProfile();
+    hideProfileConfirm();
+    var base = 'Custom';
+    var n = 1;
+    var name = base + ' ' + n;
+    while (profilesState.profiles.some(function (p) { return p.name.toLowerCase() === name.toLowerCase(); })) {
+      n += 1;
+      name = base + ' ' + n;
+    }
+    profilesState.profiles.push({
+      name: name,
+      output: {
+        format: 'bullets',
+        maxBullets: 4,
+        maxWordsPerBullet: 18,
+        leadWithAnswer: true,
+        noIntro: true,
+        extraInstructions: ''
+      },
+      web: { mode: 'auto', preferRecent: true, showSources: true },
+      see: { webFollowUp: false, preferScreenOverWeb: true },
+      context: ''
+    });
+    selectedProfileIdx = profilesState.profiles.length - 1;
+    renderProfileForm();
+    showMsg('profiles-msg', 'Created "' + name + '". Click Save profiles to keep it.', true);
+  });
+
+  $('profile-dup').addEventListener('click', function () {
+    readFormIntoCurrentProfile();
+    hideProfileConfirm();
+    var src = currentProfile();
+    if (!src) return;
+    var copy = JSON.parse(JSON.stringify(src));
+    var n = 2;
+    var name = src.name + ' ' + n;
+    while (profilesState.profiles.some(function (p) { return p.name.toLowerCase() === name.toLowerCase(); })) {
+      n += 1;
+      name = src.name + ' ' + n;
+    }
+    copy.name = name;
+    profilesState.profiles.push(copy);
+    selectedProfileIdx = profilesState.profiles.length - 1;
+    renderProfileForm();
+    showMsg('profiles-msg', 'Duplicated as "' + name + '". Click Save profiles to keep it.', true);
+  });
+
+  $('profile-delete').addEventListener('click', function () {
+    if (profilesState.profiles.length <= 1) return;
+    var p = currentProfile();
+    if (!p) return;
+    showProfileConfirm('Delete profile "' + p.name + '"? Click Save profiles after to persist.', function () {
+      profilesState.profiles.splice(selectedProfileIdx, 1);
+      selectedProfileIdx = Math.max(0, selectedProfileIdx - 1);
+      if (profilesState.activeProfile === p.name && profilesState.profiles[0]) {
+        profilesState.activeProfile = profilesState.profiles[0].name;
+      }
+      renderProfileForm();
+      showMsg('profiles-msg', 'Deleted "' + p.name + '". Click Save profiles to save changes.', true);
+    });
+  });
+
+  $('profile-save').addEventListener('click', function () {
+    readFormIntoCurrentProfile();
+    hideProfileConfirm();
+    var active = currentProfile();
+    var activeName = active ? active.name : profilesState.activeProfile;
+    invoke('save_profiles_state', {
+      profiles: profilesState.profiles,
+      activeProfile: activeName
+    })
+      .then(function (resp) {
+        applyProfilesResp(resp);
+        showMsg('profiles-msg', 'Profiles saved. Active profile: ' + resp.activeProfile + '.', true);
+      })
+      .catch(function (err) {
+        showMsg('profiles-msg', String(err), false);
+      });
+  });
+
+  $('profile-reset').addEventListener('click', function () {
+    showProfileConfirm('Reset all profiles to defaults? Custom profiles you created will be removed.', function () {
+      invoke('reset_profiles_defaults')
+        .then(function (resp) {
+          applyProfilesResp(resp);
+          showMsg('profiles-msg', 'Profiles reset to defaults.', true);
+        })
+        .catch(function (err) {
+          showMsg('profiles-msg', String(err), false);
+        });
+    });
+  });
+
   // ---- Load initial state ----
   function loadAll() {
     invoke('get_settings')
@@ -862,6 +1080,7 @@
         $('logs-limitation').textContent = resp.limitation;
         window.TallyTooltips.initTooltips(document);
         fetchModelsState();
+        fetchProfilesState();
         fetchLogs();
       })
       .catch(function (err) {

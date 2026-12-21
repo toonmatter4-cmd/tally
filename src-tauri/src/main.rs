@@ -25,6 +25,8 @@ mod overlay;
 mod panic;
 #[cfg(test)]
 mod pipeline;
+mod profiles;
+mod prompt_builder;
 mod providers;
 mod see_flow;
 mod settings_store;
@@ -835,6 +837,66 @@ async fn send_test_prompt(
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfilesStateView {
+    profiles: Vec<profiles::Profile>,
+    active_profile: String,
+}
+
+#[tauri::command]
+fn get_profiles_state(settings_state: tauri::State<'_, Arc<SettingsState>>) -> ProfilesStateView {
+    let s = lock(&settings_state.settings);
+    ProfilesStateView {
+        profiles: s.profiles.clone(),
+        active_profile: s.active_profile.clone(),
+    }
+}
+
+/// Saves ONLY `profiles` and `active_profile`, preserving all other settings and key slots.
+/// Never logs `context` or `extra_instructions`.
+#[tauri::command]
+fn save_profiles_state(
+    settings_state: tauri::State<'_, Arc<SettingsState>>,
+    controller: tauri::State<'_, Arc<OperationController>>,
+    profiles: Vec<profiles::Profile>,
+    active_profile: String,
+) -> Result<ProfilesStateView, String> {
+    let saved = {
+        let mut s = lock(&settings_state.settings);
+        let inner = &mut *s;
+        inner.profiles = profiles;
+        inner.active_profile = active_profile;
+        profiles::sanitize_profiles(&mut inner.profiles, &mut inner.active_profile);
+        inner.clone()
+    };
+    settings_store::save_to(&settings_state.path, &saved)?;
+    controller.set_active_profile_name(saved.active_profile.clone());
+    tracing::info!(
+        action = "save_profiles",
+        count = saved.profiles.len(),
+        profile = %saved.active_profile,
+        "saved instruction profiles"
+    );
+    Ok(ProfilesStateView {
+        profiles: saved.profiles,
+        active_profile: saved.active_profile,
+    })
+}
+
+#[tauri::command]
+fn reset_profiles_defaults(
+    settings_state: tauri::State<'_, Arc<SettingsState>>,
+    controller: tauri::State<'_, Arc<OperationController>>,
+) -> Result<ProfilesStateView, String> {
+    save_profiles_state(
+        settings_state,
+        controller,
+        profiles::default_profiles(),
+        "Default".to_string(),
+    )
+}
+
 #[tauri::command]
 fn get_logs(ring: tauri::State<'_, Arc<LogRing>>, level: String) -> Vec<LogEntry> {
     ring.entries(&level)
@@ -935,6 +997,9 @@ fn main() {
             save_model_selection,
             reset_model_settings,
             send_test_prompt,
+            get_profiles_state,
+            save_profiles_state,
+            reset_profiles_defaults,
             hide_settings,
             quit_app
         ])

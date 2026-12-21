@@ -19,6 +19,7 @@
       <button type="button" class="tab active" data-tab="hotkeys">Hotkeys</button>
       <button type="button" class="tab" data-tab="keys">Keys</button>
       <button type="button" class="tab" data-tab="models">Models</button>
+      <button type="button" class="tab" data-tab="profiles">Profiles</button>
       <button type="button" class="tab" data-tab="display">Display</button>
       <button type="button" class="tab" data-tab="audio">Audio</button>
       <button type="button" class="tab" data-tab="logs">Logs</button>
@@ -69,6 +70,100 @@
           <p id="test-prompt-msg" class="slot-msg" hidden></p>
         </div>
         <p id="models-msg" class="msg ok" hidden></p>
+      </section>
+
+      <section id="tab-profiles" class="panel" hidden>
+        <p class="note">Switch the active profile anytime with <strong>Ctrl+Alt+P</strong>. Changes affect the next Listen/See request. Profile context and extra instructions are never logged.</p>
+        <div class="profile-toolbar">
+          <select id="profile-select" aria-label="Select profile"></select>
+          <button id="profile-new" type="button" class="secondary">New</button>
+          <button id="profile-dup" type="button" class="secondary">Duplicate</button>
+          <button id="profile-delete" type="button" class="danger">Delete</button>
+        </div>
+        <div id="profile-confirm" class="confirm-bar" hidden>
+          <span id="profile-confirm-text"></span>
+          <div class="confirm-actions">
+            <button id="profile-confirm-yes" type="button" class="danger">Confirm</button>
+            <button id="profile-confirm-no" type="button" class="secondary">Cancel</button>
+          </div>
+        </div>
+        <div class="profile-grid">
+          <div class="field">
+            <label for="prof-name">Profile name
+              <span class="info" data-tip="Short label shown on the overlay pill when you cycle profiles with Ctrl+Alt+P.">i</span>
+            </label>
+            <input id="prof-name" type="text" maxlength="48" />
+          </div>
+          <div class="field">
+            <label for="prof-format">Format
+              <span class="info" data-tip="Choose short bullet points or one short paragraph.">i</span>
+            </label>
+            <select id="prof-format">
+              <option value="bullets">Bullets</option>
+              <option value="paragraph">Paragraph</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="prof-max-bullets">Max bullets (<span id="prof-max-bullets-val">4</span>)
+              <span class="info" data-tip="Maximum number of bullet points per answer (1 to 10).">i</span>
+            </label>
+            <input id="prof-max-bullets" type="range" min="1" max="10" step="1" value="4" />
+          </div>
+          <div class="field">
+            <label for="prof-max-words">Max words per bullet (<span id="prof-max-words-val">18</span>)
+              <span class="info" data-tip="Soft target length per bullet or sentence (5 to 50 words).">i</span>
+            </label>
+            <input id="prof-max-words" type="range" min="5" max="50" step="1" value="18" />
+          </div>
+        </div>
+        <div class="profile-checks">
+          <label><input id="prof-lead" type="checkbox" /> Lead with direct answer
+            <span class="info" data-tip="Puts the answer in the very first line before any detail.">i</span>
+          </label>
+          <label><input id="prof-no-intro" type="checkbox" /> No intro or filler
+            <span class="info" data-tip="Skips greetings, pleasantries, and closing filler lines.">i</span>
+          </label>
+        </div>
+        <div class="field">
+          <label for="prof-extra">Extra instructions
+            <span class="info" data-tip="Short style rules added to every answer for this profile. Never logged.">i</span>
+          </label>
+          <textarea id="prof-extra" rows="2" placeholder="e.g. Put any number or date first in its bullet."></textarea>
+        </div>
+        <div class="profile-grid">
+          <div class="field">
+            <label for="prof-web-mode">Web search mode
+              <span class="info" data-tip="Auto searches only for current info. Always searches every Listen request. Never disables web search.">i</span>
+            </label>
+            <select id="prof-web-mode">
+              <option value="auto">Auto</option>
+              <option value="always">Always</option>
+              <option value="never">Never</option>
+            </select>
+          </div>
+        </div>
+        <div class="profile-checks">
+          <label><input id="prof-web-recent" type="checkbox" /> Prefer recent sources
+            <span class="info" data-tip="Asks web search to favor up-to-date results when multiple sources match.">i</span>
+          </label>
+          <label><input id="prof-web-sources" type="checkbox" /> Show sources
+            <span class="info" data-tip="Displays up to 3 source domain names under web-searched answers.">i</span>
+          </label>
+          <label><input id="prof-see-prefer-screen" type="checkbox" /> Prefer screen over web (See)
+            <span class="info" data-tip="Tells See answers to trust what is visibly on your screen over assumptions.">i</span>
+          </label>
+        </div>
+        <div class="field">
+          <label for="prof-context">Context
+            <span class="info" data-tip="Optional meeting background (who you are, product, goals). Never logged.">i</span>
+          </label>
+          <textarea id="prof-context" rows="3" placeholder="Optional background about this meeting or audience…"></textarea>
+        </div>
+        <div class="actions">
+          <button id="profile-save" type="button" class="secondary">Save profiles</button>
+          <button id="profile-reset" type="button" class="secondary">Reset defaults</button>
+        </div>
+        <p id="profiles-msg" class="msg ok" hidden></p>
       </section>
 
       <section id="tab-display" class="panel" hidden>

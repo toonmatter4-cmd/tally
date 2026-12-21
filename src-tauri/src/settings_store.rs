@@ -7,6 +7,7 @@ use crate::defaults::{
     MIN_BUFFER_SECS,
 };
 use crate::hotkeys::{default_bindings, HotkeyAction};
+use crate::profiles::{default_profiles, sanitize_profiles, Profile};
 use crate::providers::ProviderId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -269,6 +270,8 @@ pub struct Settings {
     pub audio: AudioSettings,
     pub key_slots: Vec<KeySlotMeta>,
     pub models: ModelSettings,
+    pub profiles: Vec<Profile>,
+    pub active_profile: String,
 }
 
 impl Default for Settings {
@@ -277,12 +280,19 @@ impl Default for Settings {
             .into_iter()
             .map(|(a, c)| (a.id().to_string(), c))
             .collect();
+        let profiles = default_profiles();
+        let active_profile = profiles
+            .first()
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| "Default".to_string());
         Self {
             hotkeys,
             display: DisplaySettings::default(),
             audio: AudioSettings::default(),
             key_slots: default_key_slots(),
             models: ModelSettings::default(),
+            profiles,
+            active_profile,
         }
     }
 }
@@ -294,6 +304,7 @@ impl Settings {
         self.display.clamp();
         self.audio.clamp();
         self.models.sanitize();
+        sanitize_profiles(&mut self.profiles, &mut self.active_profile);
         for action in HotkeyAction::ALL {
             let key = action.id().to_string();
             let needs_default = self
@@ -564,5 +575,52 @@ mod tests {
         assert_eq!(s.models.chat_groq, DEFAULT_GROQ_CHAT_MODEL);
         assert_eq!(s.models.vision_groq, None);
         assert_eq!(s.models.gemini_fallback.as_deref(), Some("cand-gem"));
+    }
+
+    #[test]
+    fn legacy_settings_without_profiles_loads_defaults_and_saving_profiles_preserves_other_settings(
+    ) {
+        let path = temp_path("profiles_compat.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // Legacy settings.json with NO profiles or activeProfile fields.
+        fs::write(
+            &path,
+            r#"{
+                "display": {"fontSizePx": 22, "opacityPercent": 80, "followCursorScreen": true},
+                "audio": {"bufferSecs": 60},
+                "keySlots": [{"slot": 1, "provider": "groq", "enabled": true, "keyBoundProvider": "groq"}]
+            }"#,
+        )
+        .unwrap();
+
+        let mut loaded = load_from(&path);
+        assert_eq!(loaded.profiles.len(), 3);
+        assert_eq!(loaded.active_profile, "Default");
+        assert_eq!(loaded.display.font_size_px, 22);
+        assert_eq!(loaded.audio.buffer_secs, 60);
+        assert_eq!(
+            loaded.key_slots[0].key_bound_provider,
+            Some(ProviderId::Groq)
+        );
+
+        // Update profiles and save -> display, audio, and key slots remain intact.
+        loaded.profiles.push(Profile {
+            name: "Custom Brief".to_string(),
+            ..Default::default()
+        });
+        loaded.active_profile = "Custom Brief".to_string();
+        loaded.sanitize();
+        save_to(&path, &loaded).unwrap();
+
+        let reloaded = load_from(&path);
+        assert_eq!(reloaded.active_profile, "Custom Brief");
+        assert_eq!(reloaded.profiles.len(), 4);
+        assert_eq!(reloaded.display.font_size_px, 22);
+        assert_eq!(reloaded.audio.buffer_secs, 60);
+        assert_eq!(
+            reloaded.key_slots[0].key_bound_provider,
+            Some(ProviderId::Groq)
+        );
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

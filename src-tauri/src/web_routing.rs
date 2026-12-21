@@ -24,7 +24,6 @@ pub const NEEDS_WEB_PRIORITY_NOTE: &str = " (the PRIORITY RULE above always wins
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-#[allow(dead_code)] // user-selectable profile mode in Phase 6
 pub enum WebMode {
     #[default]
     Auto,

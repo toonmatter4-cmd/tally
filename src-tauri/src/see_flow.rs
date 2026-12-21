@@ -79,7 +79,15 @@ pub async fn run_see_operation(
 
     let _ = controller.try_set_stage(&handle, OpState::Streaming);
 
-    let selected = lock(&settings_state.settings).models.clone();
+    // Snapshot active profile ONCE at start so switching profiles mid-answer only affects the
+    // next request.
+    let (selected, profile) = {
+        let s = lock(&settings_state.settings);
+        (
+            s.models.clone(),
+            crate::profiles::active_profile(&s.profiles, &s.active_profile),
+        )
+    };
     let mut default_models = BTreeMap::new();
     if let Some(vis) = selected.vision_groq.filter(|s| !s.is_empty()) {
         default_models.insert(ProviderId::Groq, vis);
@@ -106,10 +114,7 @@ pub async fn run_see_operation(
 
     let req = ChatRequest {
         model: primary_model,
-        system_prompt: Some(
-            "Reply concisely in short bullet points. Be accurate about text and numbers shown. Do not guess."
-                .to_string(),
-        ),
+        system_prompt: Some(crate::prompt_builder::build_system_prompt(&profile, false)),
         user_text: SEE_USER_PROMPT.to_string(),
         image: Some(ImagePart {
             mime_type: "image/jpeg".to_string(),

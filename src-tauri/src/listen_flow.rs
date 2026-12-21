@@ -26,10 +26,7 @@ use crate::providers::groq::GroqAdapter;
 use crate::providers::{CallContext, ChatRequest, ProviderError, ProviderId};
 use crate::settings_store::SettingsState;
 use crate::status::{KeyStatus, OpState};
-use crate::web_routing::{
-    format_web_tags, MarkerDecision, NeedsWebDetector, NEEDS_WEB_PRIORITY_NOTE,
-    NEEDS_WEB_PRIORITY_RULE,
-};
+use crate::web_routing::{format_web_tags, MarkerDecision, NeedsWebDetector, WebMode};
 use crate::KeyRuntimeState;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -182,7 +179,13 @@ pub async fn run_listen_operation(
     input: ListenInput,
 ) {
     let started = Instant::now();
-    let selected = lock(&settings_state.settings).models.clone();
+    let (selected, profile) = {
+        let s = lock(&settings_state.settings);
+        (
+            s.models.clone(),
+            crate::profiles::active_profile(&s.profiles, &s.active_profile),
+        )
+    };
 
     let transcript = match input {
         ListenInput::Transcript(t) => t,
@@ -259,133 +262,45 @@ pub async fn run_listen_operation(
     }
 
     let user_prompt = build_listen_user_prompt(&transcript);
-    let plain_system = "Reply concisely in 2 to 3 short bullet points. Answer only the most recent question or request. Do not guess.";
-    let auto_system = format!("{NEEDS_WEB_PRIORITY_RULE}\n{plain_system}{NEEDS_WEB_PRIORITY_NOTE}");
+    let plain_system = crate::prompt_builder::build_system_prompt(&profile, false);
+    let auto_system = crate::prompt_builder::build_system_prompt(&profile, true);
     let plain_req = ChatRequest {
         model: selected.chat_groq.clone(),
-        system_prompt: Some(plain_system.to_string()),
+        system_prompt: Some(plain_system.clone()),
         user_text: user_prompt.clone(),
         image: None,
         stream: true,
         enable_browser_search: false,
     };
-
-    // Spec section 7 `auto` first pass: ask normal text model with PRIORITY RULE and hold back
-    // any prefix of `NEEDS_WEB` so a partial marker never leaks to the overlay.
-    let first_pass = {
-        let mut detector = NeedsWebDetector::new();
-        let mut escalated = false;
-        let auto_req = ChatRequest {
-            system_prompt: Some(auto_system),
-            ..plain_req.clone()
-        };
-        let (first_cand, total_slots) = {
-            let p = lock(&keys.pool);
-            let r = lock(&models_state.registry);
-            let total = p.slots.len() as u8;
-            (
-                p.candidates(TaskKind::Chat, &default_models, &r, TokioInstant::now())
-                    .into_iter()
-                    .next(),
-                total,
-            )
-        };
-        if let Some(cand) = first_cand {
-            if let Some(timeout) = effective_timeout(CHAT_FIRST_TOKEN_TIMEOUT, handle.deadline) {
-                let _ = controller.try_set_key_status(
-                    &handle,
-                    KeyStatus {
-                        slot: cand.slot,
-                        total: total_slots,
-                        provider: cand.provider.display_name().to_ascii_lowercase(),
-                        health: "ok".to_string(),
-                    },
-                );
-                let ctx = CallContext {
-                    api_key: cand.api_key.clone(),
-                    base_url: cand.base_url.clone(),
-                    timeout,
-                    cancel: handle.token.clone(),
-                };
-                let mut req_m = auto_req;
-                req_m.model = cand.model.clone();
-                let ctrl_ref = &controller;
-                let h_ref = &handle;
-                let res = match cand.provider {
-                    ProviderId::Groq => {
-                        keys.groq
-                            .chat_stream(&ctx, &req_m, |d| match detector.feed(d) {
-                                MarkerDecision::Hold => {}
-                                MarkerDecision::Recognized => escalated = true,
-                                MarkerDecision::Release(t) => {
-                                    if !t.is_empty() {
-                                        let _ = ctrl_ref.try_append_answer_delta(h_ref, t);
-                                    }
-                                }
-                            })
-                            .await
-                    }
-                    ProviderId::Gemini => {
-                        keys.gemini
-                            .chat_stream(&ctx, &req_m, |d| match detector.feed(d) {
-                                MarkerDecision::Hold => {}
-                                MarkerDecision::Recognized => escalated = true,
-                                MarkerDecision::Release(t) => {
-                                    if !t.is_empty() {
-                                        let _ = ctrl_ref.try_append_answer_delta(h_ref, t);
-                                    }
-                                }
-                            })
-                            .await
-                    }
-                };
-                match detector.finish() {
-                    MarkerDecision::Recognized => escalated = true,
-                    MarkerDecision::Release(t) => {
-                        if !t.is_empty() {
-                            let _ = controller.try_append_answer_delta(&handle, t);
-                        }
-                    }
-                    MarkerDecision::Hold => {}
-                }
-                if escalated {
-                    Some(Ok(None)) // escalate to browser_search in the same operation
-                } else {
-                    match res {
-                        Ok(r) => Some(Ok(Some(r))),
-                        Err(ProviderError::Cancelled) => Some(Err(TallyError::Cancelled)),
-                        Err(_) => {
-                            let _ = controller.try_clear_partial_for_retry(&handle);
-                            None
-                        }
-                    }
-                }
-            } else {
-                Some(Err(TallyError::TimedOut))
-            }
-        } else {
-            None
-        }
+    let web_req = ChatRequest {
+        model: selected.web_groq.clone(),
+        system_prompt: Some(format!(
+            "{plain_system}\nIf you cannot find the answer online, reply exactly: Not found online."
+        )),
+        user_text: user_prompt.clone(),
+        image: None,
+        stream: true,
+        enable_browser_search: true,
     };
 
-    let res = match first_pass {
-        Some(Ok(Some(resp))) => Ok(resp),
-        Some(Err(e)) => Err(e),
-        Some(Ok(None)) => {
-            // Escalate to Groq browser_search inside the same opId and 90 s deadline!
-            let _ = controller.try_clear_partial_for_retry(&handle);
+    let res = match profile.web.mode {
+        WebMode::Never => {
+            key_pool::run_chat_with_failover(
+                &controller,
+                &handle,
+                &keys.pool,
+                &models_state.registry,
+                &keys.groq,
+                &keys.gemini,
+                &default_models,
+                &plain_req,
+                CHAT_FIRST_TOKEN_TIMEOUT,
+                Duration::from_millis(250),
+            )
+            .await
+        }
+        WebMode::Always => {
             let _ = controller.try_set_stage(&handle, OpState::Searching);
-            let web_req = ChatRequest {
-                model: selected.web_groq,
-                system_prompt: Some(
-                    "Search the web and answer concisely in 2 to 3 short bullet points. If you cannot find the answer online, reply exactly: Not found online."
-                        .to_string(),
-                ),
-                user_text: user_prompt,
-                image: None,
-                stream: true,
-                enable_browser_search: true,
-            };
             key_pool::run_web_search_with_fallback(
                 &controller,
                 &handle,
@@ -401,20 +316,145 @@ pub async fn run_listen_operation(
             )
             .await
         }
-        None => {
-            key_pool::run_chat_with_failover(
-                &controller,
-                &handle,
-                &keys.pool,
-                &models_state.registry,
-                &keys.groq,
-                &keys.gemini,
-                &default_models,
-                &plain_req,
-                CHAT_FIRST_TOKEN_TIMEOUT,
-                Duration::from_millis(250),
-            )
-            .await
+        WebMode::Auto => {
+            // Spec section 7 `auto` first pass: ask normal text model with PRIORITY RULE and hold
+            // back any prefix of `NEEDS_WEB` so a partial marker never leaks to the overlay.
+            let first_pass = {
+                let mut detector = NeedsWebDetector::new();
+                let mut escalated = false;
+                let auto_req = ChatRequest {
+                    system_prompt: Some(auto_system),
+                    ..plain_req.clone()
+                };
+                let (first_cand, total_slots) = {
+                    let p = lock(&keys.pool);
+                    let r = lock(&models_state.registry);
+                    let total = p.slots.len() as u8;
+                    (
+                        p.candidates(TaskKind::Chat, &default_models, &r, TokioInstant::now())
+                            .into_iter()
+                            .next(),
+                        total,
+                    )
+                };
+                if let Some(cand) = first_cand {
+                    if let Some(timeout) =
+                        effective_timeout(CHAT_FIRST_TOKEN_TIMEOUT, handle.deadline)
+                    {
+                        let _ = controller.try_set_key_status(
+                            &handle,
+                            KeyStatus {
+                                slot: cand.slot,
+                                total: total_slots,
+                                provider: cand.provider.display_name().to_ascii_lowercase(),
+                                health: "ok".to_string(),
+                            },
+                        );
+                        let ctx = CallContext {
+                            api_key: cand.api_key.clone(),
+                            base_url: cand.base_url.clone(),
+                            timeout,
+                            cancel: handle.token.clone(),
+                        };
+                        let mut req_m = auto_req;
+                        req_m.model = cand.model.clone();
+                        let ctrl_ref = &controller;
+                        let h_ref = &handle;
+                        let res = match cand.provider {
+                            ProviderId::Groq => {
+                                keys.groq
+                                    .chat_stream(&ctx, &req_m, |d| match detector.feed(d) {
+                                        MarkerDecision::Hold => {}
+                                        MarkerDecision::Recognized => escalated = true,
+                                        MarkerDecision::Release(t) => {
+                                            if !t.is_empty() {
+                                                let _ = ctrl_ref.try_append_answer_delta(h_ref, t);
+                                            }
+                                        }
+                                    })
+                                    .await
+                            }
+                            ProviderId::Gemini => {
+                                keys.gemini
+                                    .chat_stream(&ctx, &req_m, |d| match detector.feed(d) {
+                                        MarkerDecision::Hold => {}
+                                        MarkerDecision::Recognized => escalated = true,
+                                        MarkerDecision::Release(t) => {
+                                            if !t.is_empty() {
+                                                let _ = ctrl_ref.try_append_answer_delta(h_ref, t);
+                                            }
+                                        }
+                                    })
+                                    .await
+                            }
+                        };
+                        match detector.finish() {
+                            MarkerDecision::Recognized => escalated = true,
+                            MarkerDecision::Release(t) => {
+                                if !t.is_empty() {
+                                    let _ = controller.try_append_answer_delta(&handle, t);
+                                }
+                            }
+                            MarkerDecision::Hold => {}
+                        }
+                        if escalated {
+                            Some(Ok(None)) // escalate to browser_search in the same operation
+                        } else {
+                            match res {
+                                Ok(r) => Some(Ok(Some(r))),
+                                Err(ProviderError::Cancelled) => Some(Err(TallyError::Cancelled)),
+                                Err(_) => {
+                                    let _ = controller.try_clear_partial_for_retry(&handle);
+                                    None
+                                }
+                            }
+                        }
+                    } else {
+                        Some(Err(TallyError::TimedOut))
+                    }
+                } else {
+                    None
+                }
+            };
+
+            match first_pass {
+                Some(Ok(Some(resp))) => Ok(resp),
+                Some(Err(e)) => Err(e),
+                Some(Ok(None)) => {
+                    // Escalate to Groq browser_search inside the same opId and 90 s deadline!
+                    let _ = controller.try_clear_partial_for_retry(&handle);
+                    let _ = controller.try_set_stage(&handle, OpState::Searching);
+                    key_pool::run_web_search_with_fallback(
+                        &controller,
+                        &handle,
+                        &keys.pool,
+                        &models_state.registry,
+                        &keys.groq,
+                        &keys.gemini,
+                        &default_models,
+                        &web_req,
+                        &plain_req,
+                        BROWSER_SEARCH_FIRST_TOKEN_TIMEOUT,
+                        Duration::from_millis(250),
+                    )
+                    .await
+                }
+                None => {
+                    key_pool::run_chat_with_failover(
+                        &controller,
+                        &handle,
+                        &keys.pool,
+                        &models_state.registry,
+                        &keys.groq,
+                        &keys.gemini,
+                        &default_models,
+                        &plain_req,
+                        CHAT_FIRST_TOKEN_TIMEOUT,
+                        Duration::from_millis(250),
+                    )
+                    .await
+                }
+            }
         }
     };
     let total_ms = started.elapsed().as_millis() as u64;
@@ -422,7 +462,12 @@ pub async fn run_listen_operation(
     match res {
         Ok(resp) => {
             let tags = format_web_tags(resp.executed_browser_search, resp.fallback_no_web);
-            controller.try_finish(&handle, resp.sources.clone(), tags);
+            let sources = if profile.web.show_sources {
+                resp.sources.clone()
+            } else {
+                Vec::new()
+            };
+            controller.try_finish(&handle, sources, tags);
             tracing::info!(
                 op_id = handle.op_id,
                 action = "listen_finished",

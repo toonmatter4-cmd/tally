@@ -457,8 +457,24 @@ fn dispatch_action(
             log_hotkey_latency(action, pressed_at);
         }
         HotkeyAction::NextProfile => {
-            let profile = controller.cycle_profile();
-            controller.report_system_message(format!("Profile: {profile}"));
+            let s_state = app.state::<Arc<crate::settings_store::SettingsState>>();
+            let (next_name, saved) = {
+                let mut s = crate::diag::lock(&s_state.settings);
+                if s.profiles.is_empty() {
+                    s.profiles = crate::profiles::default_profiles();
+                }
+                let cur_idx = s
+                    .profiles
+                    .iter()
+                    .position(|p| p.name.eq_ignore_ascii_case(&s.active_profile))
+                    .unwrap_or(0);
+                let next_idx = (cur_idx + 1) % s.profiles.len();
+                let next_name = s.profiles[next_idx].name.clone();
+                s.active_profile = next_name.clone();
+                (next_name, s.clone())
+            };
+            let _ = crate::settings_store::save_to(&s_state.path, &saved);
+            controller.set_active_profile_name(next_name);
             log_hotkey_latency(action, pressed_at);
         }
         HotkeyAction::Settings => {
