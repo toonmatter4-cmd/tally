@@ -1,0 +1,9 @@
+data: {"id":"chatcmpl-f3cda48a-add1-457b-abf3-ffd68666e9dd","object":"chat.completion.chunk","created":1797867309,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_8b41efc9a3","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}],"x_groq":{"id":"req_01mackw1m8e4fas0cztjwvpgey","seed":2115167486}}
+
+data: {"id":"chatcmpl-f3cda48a-add1-457b-abf3-ffd68666e9dd","object":"chat.completion.chunk","created":1797867309,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_8b41efc9a3","choices":[{"index":0,"delta":{"content":"Paris"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-f3cda48a-add1-457b-abf3-ffd68666e9dd","object":"chat.completion.chunk","created":1797867309,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_8b41efc9a3","choices":[{"index":0,"delta":{"content":"."},"logprobs":null,"finish_reason":null}]}
+
+event: error
+data: {"error":{"message":"Tool choice is required, but model did not call a tool","type":"invalid_request_error","code":"tool_use_failed","failed_generation":"","status_code":400}}
+

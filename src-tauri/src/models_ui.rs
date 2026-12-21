@@ -9,9 +9,9 @@
 //! - Leaves `browser_search` and `streaming_with_browser_search` as `Unknown` until Phase 5.
 
 use crate::capabilities::{
-    build_first_run_targets, missing_selected_models, probe_chat, probe_selected_models,
-    probe_streaming_chat, probe_stt, probe_vision, CapabilityRegistry, ModelCapabilities, TaskKind,
-    TriState,
+    build_first_run_targets, missing_selected_models, probe_browser_search, probe_chat,
+    probe_selected_models, probe_streaming_chat, probe_streaming_with_browser_search, probe_stt,
+    probe_vision, CapabilityRegistry, ModelCapabilities, TaskKind, TriState,
 };
 use crate::defaults::{CANDIDATE_GROQ_VISION_MODEL, DEPRECATED_MODELS};
 use crate::diag::lock;
@@ -282,7 +282,7 @@ pub fn build_models_view(
                 optional: false,
                 selected: Some(selected.web_groq.clone()),
                 tip: "Groq model used with built-in browser_search.",
-                note: Some("Web search probes stay Unknown until Phase 5.".to_string()),
+                note: Some("Click Test under Untested models to enable live browser_search (takes ~1-2 searches).".to_string()),
             },
             reg,
             &groq_known,
@@ -552,11 +552,8 @@ pub async fn probe_single_model_inner(
     if model.is_empty() {
         return (false, "Pick a model ID first.".to_string());
     }
-    if task == TaskKind::WebSearch {
-        return (
-            false,
-            "Web search probes arrive in Phase 5. browser_search stays Unknown.".to_string(),
-        );
+    if task == TaskKind::WebSearch && provider != ProviderId::Groq {
+        return (false, "Web search is Groq-only in v1.".to_string());
     }
     let Some((_slot, mut ctx)) = find_usable_slot(settings_state, store.as_ref(), provider) else {
         return (
@@ -700,7 +697,40 @@ pub async fn probe_single_model_inner(
                 &mut all_ok,
             );
         }
-        TaskKind::WebSearch => {}
+        TaskKind::WebSearch => {
+            let t0 = Instant::now();
+            let r = probe_browser_search(groq, model, &ctx).await;
+            let secs0 = t0.elapsed().as_secs_f64();
+            record_step(
+                &mut reg,
+                provider,
+                model,
+                Capability::BrowserSearch,
+                r.as_ref(),
+                &ctx.api_key,
+                now,
+                "web",
+                secs0,
+                &mut msgs,
+                &mut all_ok,
+            );
+            let t1 = Instant::now();
+            let rs = probe_streaming_with_browser_search(groq, model, &ctx).await;
+            let secs1 = t1.elapsed().as_secs_f64();
+            record_step(
+                &mut reg,
+                provider,
+                model,
+                Capability::StreamingWithBrowserSearch,
+                rs.as_ref(),
+                &ctx.api_key,
+                now,
+                "web_stream",
+                secs1,
+                &mut msgs,
+                &mut all_ok,
+            );
+        }
     }
 
     let total_secs = total_start.elapsed().as_secs_f64();
@@ -768,6 +798,7 @@ fn friendly_probe_error(err: &ProviderError) -> &'static str {
         ProviderError::ModelRetired { .. } => "model not found / retired",
         ProviderError::BadParameter { .. } => "bad parameter",
         ProviderError::BadRequest { .. } => "bad request (400)",
+        ProviderError::ToolUseFailed => "model declined required tool",
         ProviderError::CapabilityUnsupported { .. } => "not supported",
         ProviderError::Cancelled => "cancelled",
         ProviderError::MalformedResponse => "unexpected response format",
@@ -807,7 +838,7 @@ mod tests {
         assert!(vision.untested[0].is_preview);
 
         let web = view.tasks.iter().find(|t| t.task_id == "web_groq").unwrap();
-        assert!(web.note.as_deref().unwrap().contains("Phase 5"));
+        assert!(web.note.as_deref().unwrap().contains("browser_search"));
 
         let gem = view
             .tasks

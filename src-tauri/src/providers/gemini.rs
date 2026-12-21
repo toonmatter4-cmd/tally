@@ -173,6 +173,8 @@ impl GeminiAdapter {
         Ok(ChatResponse {
             text,
             executed_browser_search: false,
+            sources: Vec::new(),
+            fallback_no_web: false,
         })
     }
 
@@ -266,6 +268,8 @@ impl GeminiAdapter {
         Ok(ChatResponse {
             text: full_text,
             executed_browser_search: false,
+            sources: Vec::new(),
+            fallback_no_web: false,
         })
     }
 }

@@ -533,7 +533,7 @@
           testBtn.className = 'secondary';
           testBtn.textContent = 'Test';
           var hasKey = t.provider === 'groq' ? state.hasGroqKey : state.hasGeminiKey;
-          testBtn.disabled = !hasKey || t.taskKind === 'web_search';
+          testBtn.disabled = !hasKey;
           testBtn.addEventListener('click', function () {
             testBtn.disabled = true;
             showMsg('models-msg', 'Testing ' + m.id + '…', true);

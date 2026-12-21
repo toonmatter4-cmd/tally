@@ -1,0 +1,44 @@
+data: {"id":"chatcmpl-99b4d000-f11a-46e9-b639-c25225eb9c50","object":"chat.completion.chunk","created":1797867306,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_9b8528b477","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}],"x_groq":{"id":"req_01mackvyxtenz9brj1e59rzy9j","seed":1475817617}}
+
+data: {"id":"chatcmpl-99b4d000-f11a-46e9-b639-c25225eb9c50","object":"chat.completion.chunk","created":1797867306,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_9b8528b477","choices":[{"index":0,"delta":{"executed_tools":[{"name":"browser.search","index":0,"type":"function","arguments":"{\"query\": \"current price of Bitcoin in USD right now\", \"topn\": 5, \"source\": \"news\"}","search_results":{"results":null}}]},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-99b4d000-f11a-46e9-b639-c25225eb9c50","object":"chat.completion.chunk","created":1797867306,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_9b8528b477","choices":[{"index":0,"delta":{"executed_tools":[{"name":"browser.search","index":0,"type":"browser_search","arguments":"{\"query\": \"current price of Bitcoin in USD right now\", \"topn\": 5, \"source\": \"news\"}","output":"L0: \nL1: URL: https://exa.ai/search?q=current+price+of+Bitcoin+in+USD+right+now\nL2: # Search Results\nL3: \nL4: \\\\* 【0†BTC \\| Currently at $45,049.88 (-2.92%) \\| Dec 21, 2026】\nL5: \\\\* 【1†Bitcoin price today, BTC to USD live price, marketcap and chart \\|\nL6: CoinMarketCap†coinmarketcap.com】\nL7: \\\\* 【2†BTC to USD: Convert Bitcoin to United States Dollar \\|\nL8: CoinMarketCap†coinmarketcap.com】\nL9: \\\\* 【3†Bitcoin Price: BTC/USD Live Price Chart, Market Cap \u0026 News Today \\|\nL10: Coingecko†www.coingecko.com】\nL11: \\\\* 【4†Bitcoin Price Today \\| BTC to USD Live Price \u0026 Chart \\|\nL12: Bitcoin.com†www.bitcoin.com】","search_results":{"results":[{"title":"BTC | Currently at $45,049.88 (-2.92%) | Dec 21, 2026","url":"https://exa.ai/library/markets/crypto/BTC","content":"","score":0},{"title":"Bitcoin price today, BTC to USD live price, marketcap and chart | CoinMarketCap","url":"https://coinmarketcap.com/currencies/bitcoin/","content":"","score":0},{"title":"BTC to USD: Convert Bitcoin to United States Dollar | CoinMarketCap","url":"https://coinmarketcap.com/converter/bitcoin/usd/","content":"","score":0},{"title":"Bitcoin Price: BTC/USD Live Price Chart, Market Cap \u0026 News Today | Coingecko","url":"https://www.coingecko.com/en/coins/bitcoin","content":"","score":0},{"title":"Bitcoin Price Today | BTC to USD Live Price \u0026 Chart | Bitcoin.com","url":"https://www.bitcoin.com/price/bitcoin/","content":"","score":0}]}}]},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-5cec3a21-ce20-4eca-a20c-554866a2c427","object":"chat.completion.chunk","created":1797867307,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_bb6a356524","choices":[{"index":0,"delta":{"executed_tools":[{"name":"browser.open","index":1,"type":"function","arguments":"{\"cursor\": 0, \"id\": 0}","search_results":{"results":null}}]},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-5cec3a21-ce20-4eca-a20c-554866a2c427","object":"chat.completion.chunk","created":1797867307,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_bb6a356524","choices":[{"index":0,"delta":{"executed_tools":[{"name":"browser.open","index":1,"type":"browser.open","arguments":"{\"cursor\": 0, \"id\": 0}","output":"[trimmed page content]","search_results":{"results":[{"title":"exa.ai - viewing lines [0 - 16] of 16","url":"https://exa.ai/library/markets/crypto/BTC","content":"[trimmed page content]","score":0}]}}]},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a5c3839e-8ac5-431b-ace4-fa02a7df01f8","object":"chat.completion.chunk","created":1797867308,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_487ff4efc6","choices":[{"index":0,"delta":{"content":"Bitcoin"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a5c3839e-8ac5-431b-ace4-fa02a7df01f8","object":"chat.completion.chunk","created":1797867308,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_487ff4efc6","choices":[{"index":0,"delta":{"content":" is"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a5c3839e-8ac5-431b-ace4-fa02a7df01f8","object":"chat.completion.chunk","created":1797867308,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_487ff4efc6","choices":[{"index":0,"delta":{"content":" trading"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a5c3839e-8ac5-431b-ace4-fa02a7df01f8","object":"chat.completion.chunk","created":1797867308,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_487ff4efc6","choices":[{"index":0,"delta":{"content":" at"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a5c3839e-8ac5-431b-ace4-fa02a7df01f8","object":"chat.completion.chunk","created":1797867308,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_487ff4efc6","choices":[{"index":0,"delta":{"content":" about"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a5c3839e-8ac5-431b-ace4-fa02a7df01f8","object":"chat.completion.chunk","created":1797867308,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_487ff4efc6","choices":[{"index":0,"delta":{"content":" "},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a5c3839e-8ac5-431b-ace4-fa02a7df01f8","object":"chat.completion.chunk","created":1797867308,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_487ff4efc6","choices":[{"index":0,"delta":{"content":"$"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a5c3839e-8ac5-431b-ace4-fa02a7df01f8","object":"chat.completion.chunk","created":1797867308,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_487ff4efc6","choices":[{"index":0,"delta":{"content":"45"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a5c3839e-8ac5-431b-ace4-fa02a7df01f8","object":"chat.completion.chunk","created":1797867308,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_487ff4efc6","choices":[{"index":0,"delta":{"content":","},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a5c3839e-8ac5-431b-ace4-fa02a7df01f8","object":"chat.completion.chunk","created":1797867308,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_487ff4efc6","choices":[{"index":0,"delta":{"content":"050"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a5c3839e-8ac5-431b-ace4-fa02a7df01f8","object":"chat.completion.chunk","created":1797867308,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_487ff4efc6","choices":[{"index":0,"delta":{"content":" "},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a5c3839e-8ac5-431b-ace4-fa02a7df01f8","object":"chat.completion.chunk","created":1797867308,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_487ff4efc6","choices":[{"index":0,"delta":{"content":"USD"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a5c3839e-8ac5-431b-ace4-fa02a7df01f8","object":"chat.completion.chunk","created":1797867308,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_487ff4efc6","choices":[{"index":0,"delta":{"content":" right"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a5c3839e-8ac5-431b-ace4-fa02a7df01f8","object":"chat.completion.chunk","created":1797867308,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_487ff4efc6","choices":[{"index":0,"delta":{"content":" now"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a5c3839e-8ac5-431b-ace4-fa02a7df01f8","object":"chat.completion.chunk","created":1797867308,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_487ff4efc6","choices":[{"index":0,"delta":{"content":"."},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a5c3839e-8ac5-431b-ace4-fa02a7df01f8","object":"chat.completion.chunk","created":1797867308,"model":"openai/gpt-oss-20b","system_fingerprint":"fp_487ff4efc6","choices":[{"index":0,"delta":{},"logprobs":null,"finish_reason":"stop"}],"x_groq":{"id":"req_01mackvyxtenz9brj1e59rzy9j","usage":{"queue_time":1.030550177,"prompt_tokens":2192,"prompt_time":0.151684777,"completion_tokens":111,"completion_time":0.11506724,"total_tokens":2303,"total_time":0.266752017,"completion_tokens_details":{"reasoning_tokens":61}}},"usage":{"queue_time":1.030550177,"prompt_tokens":2192,"prompt_time":0.151684777,"completion_tokens":111,"completion_time":0.11506724,"total_tokens":2303,"total_time":0.266752017,"completion_tokens_details":{"reasoning_tokens":61}}}
+
+data: [DONE]
+

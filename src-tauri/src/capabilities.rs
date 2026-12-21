@@ -232,6 +232,59 @@ pub async fn probe_streaming_chat(
     Ok(())
 }
 
+/// Runs a `browser_search` probe (Groq only, requires the tool to actually execute).
+pub async fn probe_browser_search(
+    groq: &GroqAdapter,
+    model_id: &str,
+    ctx: &CallContext,
+) -> Result<(), ProviderError> {
+    let req = ChatRequest {
+        model: model_id.to_string(),
+        system_prompt: None,
+        user_text: "What is the current price of Bitcoin in USD? Reply in 1 short sentence."
+            .to_string(),
+        image: None,
+        stream: false,
+        enable_browser_search: true,
+    };
+    let resp = groq.chat(ctx, &req).await?;
+    if !resp.executed_browser_search {
+        return Err(ProviderError::CapabilityUnsupported {
+            detail: "browser_search tool did not execute".to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// Runs a streaming `browser_search` probe (Groq only).
+pub async fn probe_streaming_with_browser_search(
+    groq: &GroqAdapter,
+    model_id: &str,
+    ctx: &CallContext,
+) -> Result<(), ProviderError> {
+    let req = ChatRequest {
+        model: model_id.to_string(),
+        system_prompt: None,
+        user_text: "What is the current price of Bitcoin in USD? Reply in 1 short sentence."
+            .to_string(),
+        image: None,
+        stream: true,
+        enable_browser_search: true,
+    };
+    let mut got_any = false;
+    let resp = groq
+        .chat_stream(ctx, &req, |d| {
+            if !d.is_empty() {
+                got_any = true;
+            }
+        })
+        .await?;
+    if !resp.executed_browser_search || (!got_any && resp.text.trim().is_empty()) {
+        return Err(ProviderError::MalformedResponse);
+    }
+    Ok(())
+}
+
 /// Runs probes for the selected models at first run (spec section 9).
 /// `browser_search` and `streaming_with_browser_search` are intentionally skipped and stay
 /// `Unknown` until Phase 5. Returns any non-fatal warning strings (e.g. parameter rejections).

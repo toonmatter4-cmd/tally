@@ -1,17 +1,19 @@
 //! Incremental Server-Sent Events (SSE) parser for streaming provider responses.
-//! Handles arbitrary chunk splits, `\r\n` and `\n` line endings, `[DONE]`, comments, and
-//! malformed payloads without panicking.
+//! Handles arbitrary chunk splits, `\r\n` and `\n` line endings, `[DONE]`, `event: error`,
+//! comments, and malformed payloads without panicking.
 
-/// One decoded SSE `data:` frame.
+/// One decoded SSE frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SseEvent {
     Data(String),
+    Error(String),
     Done,
 }
 
 #[derive(Default)]
 pub struct SseParser {
     buffer: String,
+    current_event: Option<String>,
     saw_done: bool,
 }
 
@@ -31,7 +33,7 @@ impl SseParser {
         while let Some(pos) = self.buffer.find('\n') {
             let line = self.buffer[..pos].trim_end_matches('\r').to_string();
             self.buffer.drain(..=pos);
-            if let Some(ev) = parse_line(&line) {
+            if let Some(ev) = self.parse_line(&line) {
                 if ev == SseEvent::Done {
                     self.saw_done = true;
                 }
@@ -48,7 +50,7 @@ impl SseParser {
         }
         let line = std::mem::take(&mut self.buffer);
         let line = line.trim_end_matches('\r');
-        match parse_line(line) {
+        match self.parse_line(line) {
             Some(ev) => {
                 if ev == SseEvent::Done {
                     self.saw_done = true;
@@ -58,21 +60,33 @@ impl SseParser {
             None => Vec::new(),
         }
     }
-}
 
-fn parse_line(line: &str) -> Option<SseEvent> {
-    if line.is_empty() || line.starts_with(':') {
-        return None;
+    fn parse_line(&mut self, line: &str) -> Option<SseEvent> {
+        if line.is_empty() {
+            self.current_event = None;
+            return None;
+        }
+        if line.starts_with(':') {
+            return None;
+        }
+        if let Some(ev_name) = line.strip_prefix("event:") {
+            self.current_event = Some(ev_name.trim().to_ascii_lowercase());
+            return None;
+        }
+        let rest = line.strip_prefix("data:")?;
+        let payload = rest.strip_prefix(' ').unwrap_or(rest).trim();
+        if payload.is_empty() {
+            return None;
+        }
+        if payload == "[DONE]" {
+            self.current_event = None;
+            return Some(SseEvent::Done);
+        }
+        if self.current_event.as_deref() == Some("error") {
+            return Some(SseEvent::Error(payload.to_string()));
+        }
+        Some(SseEvent::Data(payload.to_string()))
     }
-    let rest = line.strip_prefix("data:")?;
-    let payload = rest.strip_prefix(' ').unwrap_or(rest).trim();
-    if payload.is_empty() {
-        return None;
-    }
-    if payload == "[DONE]" {
-        return Some(SseEvent::Done);
-    }
-    Some(SseEvent::Data(payload.to_string()))
 }
 
 #[cfg(test)]
@@ -88,6 +102,21 @@ mod tests {
             vec![SseEvent::Data("{\"a\":1}".to_string()), SseEvent::Done]
         );
         assert!(p.saw_done());
+    }
+
+    #[test]
+    fn parses_sse_error_event_frame() {
+        let mut p = SseParser::new();
+        let evs = p.feed(
+            "data: {\"x\":1}\n\nevent: error\ndata: {\"error\":{\"code\":\"tool_use_failed\"}}\n\n",
+        );
+        assert_eq!(
+            evs,
+            vec![
+                SseEvent::Data("{\"x\":1}".to_string()),
+                SseEvent::Error("{\"error\":{\"code\":\"tool_use_failed\"}}".to_string()),
+            ]
+        );
     }
 
     #[test]

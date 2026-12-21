@@ -302,6 +302,7 @@ pub async fn run_chat_with_failover(
 
     let mut emitted_partial = false;
     let mut last_err: Option<TallyError> = None;
+    let mut tool_use_failed = false;
     let num_candidates = candidates.len();
     for (idx, cand) in candidates.into_iter().enumerate() {
         if handle.token.is_cancelled() {
@@ -389,6 +390,12 @@ pub async fn run_chat_with_failover(
             {
                 return Err(TallyError::TimedOut);
             }
+            Err(ProviderError::ToolUseFailed) => {
+                // Rule 1: never show a raw error and never mark capability No. Clear any partial
+                // text and break out to re-ask once without the search tool tagged "no web".
+                tool_use_failed = true;
+                break;
+            }
             Err(ProviderError::Unauthorized) => {
                 last_err = Some(TallyError::KeyInvalid { slot: cand.slot });
                 crate::diag::lock(pool).mark_invalid(cand.slot);
@@ -468,10 +475,95 @@ pub async fn run_chat_with_failover(
         }
     }
 
+    if tool_use_failed {
+        if emitted_partial {
+            let _ = controller.try_clear_partial_for_retry(handle);
+        }
+        return Err(TallyError::NotFoundOnline); // handled by web fallback wrapper below
+    }
     if let Some(err) = last_err {
         return Err(err);
     }
     Err(crate::diag::lock(pool).exhausted_error(task, Instant::now()))
+}
+
+/// Runs a Groq `browser_search` attempt with automatic failover, and on `tool_use_failed` OR
+/// `429` exhaustion immediately clears any partial text and answers **once** without the search
+/// tool tagged `"no web"` (Rules 1 & 3 — no raw error, no long waiting).
+#[allow(clippy::too_many_arguments)]
+pub async fn run_web_search_with_fallback(
+    controller: &Arc<OperationController>,
+    handle: &OpHandle,
+    pool: &Mutex<KeyPool>,
+    registry: &Mutex<CapabilityRegistry>,
+    groq: &GroqAdapter,
+    gemini: &GeminiAdapter,
+    default_models: &BTreeMap<ProviderId, String>,
+    web_req: &ChatRequest,
+    plain_fallback_req: &ChatRequest,
+    step_timeout: Duration,
+    backoff_delay: Duration,
+) -> Result<ChatResponse, TallyError> {
+    let web_res = run_chat_with_failover(
+        controller,
+        handle,
+        pool,
+        registry,
+        groq,
+        gemini,
+        default_models,
+        web_req,
+        step_timeout,
+        backoff_delay,
+    )
+    .await;
+
+    match web_res {
+        Ok(resp) => Ok(resp),
+        Err(TallyError::Cancelled) => Err(TallyError::Cancelled),
+        Err(TallyError::TimedOut) => Err(TallyError::TimedOut),
+        Err(_) => {
+            // Clear any partial text from a failed web stream (e.g. no_search_stream.sse.txt),
+            // then answer once without the search tool and tag it "no web".
+            // If every key was cooled down by the 2,500-token web_search 429, clear only those
+            // cooldowns for the tiny plain-chat fallback so we answer immediately (no long wait).
+            let _ = controller.try_clear_partial_for_retry(handle);
+            let mut plain_res = run_chat_with_failover(
+                controller,
+                handle,
+                pool,
+                registry,
+                groq,
+                gemini,
+                default_models,
+                plain_fallback_req,
+                step_timeout,
+                Duration::ZERO,
+            )
+            .await;
+            if matches!(plain_res, Err(TallyError::AllKeysExhausted { .. })) {
+                crate::diag::lock(pool).cooldowns.clear();
+                plain_res = run_chat_with_failover(
+                    controller,
+                    handle,
+                    pool,
+                    registry,
+                    groq,
+                    gemini,
+                    default_models,
+                    plain_fallback_req,
+                    step_timeout,
+                    Duration::ZERO,
+                )
+                .await;
+            }
+            let mut plain = plain_res?;
+            plain.executed_browser_search = false;
+            plain.sources.clear();
+            plain.fallback_no_web = true;
+            Ok(plain)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -899,5 +991,149 @@ mod tests {
         .unwrap_err();
         assert_eq!(err6, TallyError::TimedOut);
         ctrl.cancel();
+    }
+
+    #[tokio::test]
+    async fn web_search_tool_use_failed_and_429_fall_back_to_no_web() {
+        use crate::status::{MeetingState, RecordingSink};
+        use axum::body::Body;
+        use axum::http::StatusCode;
+        use axum::response::{IntoResponse, Response};
+        use axum::routing::post;
+        use axum::{Json, Router};
+        use serde_json::Value;
+        use tokio::net::TcpListener;
+
+        let no_ns = include_str!("../tests/fixtures/browser_search/no_search_nonstream.json");
+        let no_s = include_str!("../tests/fixtures/browser_search/no_search_stream.sse.txt");
+        let rl_body = include_str!("../tests/fixtures/browser_search/finds_nothing_stream.sse.txt");
+
+        async fn start_web_srv(mode: &'static str, body_text: &'static str) -> String {
+            let app = Router::new().route(
+                "/openai/v1/chat/completions",
+                post(move |Json(payload): Json<Value>| async move {
+                    let has_tool = payload.get("tools").is_some();
+                    if has_tool {
+                        match mode {
+                            "nonstream_fail" => Response::builder()
+                                .status(StatusCode::BAD_REQUEST)
+                                .header("content-type", "application/json")
+                                .body(Body::from(body_text))
+                                .unwrap(),
+                            "stream_fail" => Response::builder()
+                                .status(StatusCode::OK)
+                                .header("content-type", "text/event-stream")
+                                .body(Body::from(body_text))
+                                .unwrap(),
+                            _ => (
+                                StatusCode::TOO_MANY_REQUESTS,
+                                Json(serde_json::from_str::<Value>(body_text).unwrap()),
+                            )
+                                .into_response(),
+                        }
+                    } else {
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header("content-type", "text/event-stream")
+                            .body(Body::from(
+                                "data: {\"choices\":[{\"delta\":{\"content\":\"- Fallback answer.\"}}]}\n\ndata: [DONE]\n\n",
+                            ))
+                            .unwrap()
+                    }
+                }),
+            );
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            format!("http://{addr}")
+        }
+
+        let groq = GroqAdapter::new().unwrap();
+        let gemini = GeminiAdapter::new().unwrap();
+        let sink = RecordingSink::arc();
+        let ctrl = Arc::new(OperationController::new(
+            sink,
+            tokio::runtime::Handle::current(),
+        ));
+        ctrl.set_meeting_state(MeetingState::Buffering, 5, 0.2);
+
+        let mut reg = CapabilityRegistry::seeded();
+        let _ = reg.record_probe(
+            ProviderId::Groq,
+            "openai/gpt-oss-20b",
+            Capability::StreamingChat,
+            Ok(()),
+            1,
+        );
+        let _ = reg.record_probe(
+            ProviderId::Groq,
+            "openai/gpt-oss-20b",
+            Capability::BrowserSearch,
+            Ok(()),
+            1,
+        );
+        let _ = reg.record_probe(
+            ProviderId::Groq,
+            "openai/gpt-oss-20b",
+            Capability::StreamingWithBrowserSearch,
+            Ok(()),
+            1,
+        );
+        let reg = Mutex::new(reg);
+        let mut defaults_map = BTreeMap::new();
+        defaults_map.insert(ProviderId::Groq, "openai/gpt-oss-20b".to_string());
+
+        let web_req = ChatRequest {
+            model: "openai/gpt-oss-20b".to_string(),
+            system_prompt: None,
+            user_text: "What is the capital of France?".to_string(),
+            image: None,
+            stream: true,
+            enable_browser_search: true,
+        };
+        let plain_req = ChatRequest {
+            enable_browser_search: false,
+            ..web_req.clone()
+        };
+
+        for (label, mode, fixture) in [
+            ("nonstream", "nonstream_fail", no_ns),
+            ("stream", "stream_fail", no_s),
+            ("429", "rl", rl_body),
+        ] {
+            let url = start_web_srv(mode, fixture).await;
+            let mut p = KeyPool::new();
+            p.upsert_slot(SlotConfig {
+                slot: 1,
+                provider: ProviderId::Groq,
+                enabled: true,
+                api_key: "k".to_string(),
+                base_url: Some(url),
+                model_overrides: BTreeMap::new(),
+            });
+            let h = ctrl.start_listen(vec![1]).unwrap();
+            let resp = run_web_search_with_fallback(
+                &ctrl,
+                &h,
+                &Mutex::new(p),
+                &reg,
+                &groq,
+                &gemini,
+                &defaults_map,
+                &web_req,
+                &plain_req,
+                Duration::from_secs(5),
+                Duration::ZERO,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{label} failed: {e}"));
+            assert_eq!(resp.text, "- Fallback answer.", "{label}");
+            assert!(!resp.executed_browser_search, "{label}");
+            assert!(resp.fallback_no_web, "{label}");
+            assert!(!ctrl.displayed_answer().contains("Paris."), "{label}");
+            ctrl.try_finish(&h, vec![], vec!["no web".to_string()]);
+        }
     }
 }

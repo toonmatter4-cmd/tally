@@ -12,6 +12,7 @@ use super::{
     build_http_client, map_http_error, CallContext, ChatRequest, ChatResponse, ModelInfo,
     ProviderAdapter, ProviderCapabilities, ProviderError, ProviderId,
 };
+use crate::web_routing;
 use base64::Engine;
 use futures_util::StreamExt;
 use reqwest::multipart::{Form, Part};
@@ -96,18 +97,22 @@ impl GroqAdapter {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        let executed_browser_search = msg
+        let executed_tools = msg
             .get("executed_tools")
             .and_then(Value::as_array)
-            .map(|tools| {
-                tools
-                    .iter()
-                    .any(|t| t.get("type").and_then(Value::as_str) == Some("browser_search"))
-            })
-            .unwrap_or(false);
+            .cloned()
+            .unwrap_or_default();
+        let executed_browser_search = web_routing::tools_executed_search(&executed_tools);
+        let sources = if web_routing::should_attach_sources(&text, executed_browser_search) {
+            web_routing::extract_sources_from_tools(&executed_tools, 3)
+        } else {
+            Vec::new()
+        };
         Ok(ChatResponse {
             text,
             executed_browser_search,
+            sources,
+            fallback_no_web: false,
         })
     }
 
@@ -222,6 +227,7 @@ impl GroqAdapter {
 
         let mut parser = SseParser::new();
         let mut full_text = String::new();
+        let mut executed_tools: Vec<Value> = Vec::new();
         let mut stream = resp.bytes_stream();
         loop {
             let next = tokio::select! {
@@ -246,7 +252,11 @@ impl GroqAdapter {
             let chunk_str = String::from_utf8_lossy(&bytes);
             for ev in parser.feed(&chunk_str) {
                 match ev {
+                    SseEvent::Error(err_data) => {
+                        return Err(super::classify_400(&err_data));
+                    }
                     SseEvent::Data(data) => {
+                        collect_executed_tools(&data, &mut executed_tools);
                         if let Some(delta) = Self::parse_stream_delta(&data)? {
                             if !delta.is_empty() {
                                 full_text.push_str(&delta);
@@ -255,30 +265,55 @@ impl GroqAdapter {
                         }
                     }
                     SseEvent::Done => {
+                        let executed_browser_search =
+                            web_routing::tools_executed_search(&executed_tools);
+                        let sources = if web_routing::should_attach_sources(
+                            &full_text,
+                            executed_browser_search,
+                        ) {
+                            web_routing::extract_sources_from_tools(&executed_tools, 3)
+                        } else {
+                            Vec::new()
+                        };
                         return Ok(ChatResponse {
                             text: full_text,
-                            executed_browser_search: false,
+                            executed_browser_search,
+                            sources,
+                            fallback_no_web: false,
                         });
                     }
                 }
             }
         }
         for ev in parser.finish() {
-            if let SseEvent::Data(data) = ev {
-                if let Some(delta) = Self::parse_stream_delta(&data)? {
-                    if !delta.is_empty() {
-                        full_text.push_str(&delta);
-                        on_delta(&delta);
+            match ev {
+                SseEvent::Error(err_data) => return Err(super::classify_400(&err_data)),
+                SseEvent::Data(data) => {
+                    collect_executed_tools(&data, &mut executed_tools);
+                    if let Some(delta) = Self::parse_stream_delta(&data)? {
+                        if !delta.is_empty() {
+                            full_text.push_str(&delta);
+                            on_delta(&delta);
+                        }
                     }
                 }
+                SseEvent::Done => {}
             }
         }
         if !parser.saw_done() {
             return Err(ProviderError::MalformedResponse);
         }
+        let executed_browser_search = web_routing::tools_executed_search(&executed_tools);
+        let sources = if web_routing::should_attach_sources(&full_text, executed_browser_search) {
+            web_routing::extract_sources_from_tools(&executed_tools, 3)
+        } else {
+            Vec::new()
+        };
         Ok(ChatResponse {
             text: full_text,
-            executed_browser_search: false,
+            executed_browser_search,
+            sources,
+            fallback_no_web: false,
         })
     }
 
@@ -338,6 +373,22 @@ impl ProviderAdapter for GroqAdapter {
             stt: true,
             browser_search: true,
         }
+    }
+}
+
+fn collect_executed_tools(data: &str, dest: &mut Vec<Value>) {
+    let Ok(v) = serde_json::from_str::<Value>(data) else {
+        return;
+    };
+    if let Some(arr) = v
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|c| c.first())
+        .and_then(|c| c.get("delta"))
+        .and_then(|d| d.get("executed_tools"))
+        .and_then(Value::as_array)
+    {
+        dest.extend(arr.iter().cloned());
     }
 }
 

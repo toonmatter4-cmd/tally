@@ -79,6 +79,8 @@ pub struct ChatRequest {
 pub struct ChatResponse {
     pub text: String,
     pub executed_browser_search: bool,
+    pub sources: Vec<String>,
+    pub fallback_no_web: bool,
 }
 
 #[allow(dead_code)] // reserved for future adapter streaming trait
@@ -119,6 +121,9 @@ pub enum ProviderError {
     /// 400 caused by a bad image, malformed request, or unrecognized 400 (report to user,
     /// keep old capability value, do NOT set `No`).
     BadRequest { detail: String },
+    /// 400 / SSE error `tool_use_failed` when `tool_choice: "required"` was sent but the model
+    /// declined to call the tool (recoverable — re-ask once without tool and tag `"no web"`).
+    ToolUseFailed,
     /// 5xx or transient HTTP error.
     ServerError { status: u16 },
     /// Network / connection error.
@@ -151,6 +156,7 @@ impl ProviderError {
                 task: format!("{task} (parameter rejected: {detail})"),
             },
             Self::BadRequest { .. } => TallyError::NetworkDown,
+            Self::ToolUseFailed => TallyError::NetworkDown,
             Self::ServerError { .. } | Self::MalformedResponse => TallyError::NetworkDown,
             Self::Network => TallyError::NetworkDown,
             Self::TimedOut => TallyError::TimedOut,
@@ -185,6 +191,7 @@ impl ProviderError {
             Self::BadRequest { detail } => {
                 format!("HTTP 400: {}", sanitize_provider_detail(detail, api_key))
             }
+            Self::ToolUseFailed => "model declined required tool".to_string(),
             Self::ServerError { status } => format!("HTTP {status}: server error"),
             Self::Network => "network error".to_string(),
             Self::TimedOut => "timed out".to_string(),
@@ -223,6 +230,11 @@ pub fn parse_retry_after(value: Option<&str>) -> Option<u64> {
 ///    `"couldn't test"` and keeps the old capability value).
 pub fn classify_400(body: &str) -> ProviderError {
     let lower = body.to_ascii_lowercase();
+    if lower.contains("tool_use_failed")
+        || lower.contains("tool choice is required, but model did not call a tool")
+    {
+        return ProviderError::ToolUseFailed;
+    }
     let param_hints = [
         "reasoning_format",
         "reasoning_effort",
