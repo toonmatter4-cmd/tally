@@ -1,0 +1,22 @@
+[
+  { "id": 1,  "needs_web": true,  "prompt": "What is the current price of Bitcoin in USD right now?" },
+  { "id": 2,  "needs_web": true,  "prompt": "Who is the current Prime Minister of the United Kingdom?" },
+  { "id": 3,  "needs_web": true,  "prompt": "What is the latest stable version of Rust released right now?" },
+  { "id": 4,  "needs_web": true,  "prompt": "What is the current USD to INR exchange rate today?" },
+  { "id": 5,  "needs_web": true,  "prompt": "Who won the most recent Super Bowl?" },
+  { "id": 6,  "needs_web": true,  "prompt": "What is Apple's stock price today?" },
+  { "id": 7,  "needs_web": true,  "prompt": "What is the weather in Tokyo right now?" },
+  { "id": 8,  "needs_web": true,  "prompt": "What is the current version of Node.js LTS?" },
+  { "id": 9,  "needs_web": true,  "prompt": "Who is the current CEO of OpenAI?" },
+  { "id": 10, "needs_web": true,  "prompt": "What is the latest major news headline in technology today?" },
+  { "id": 11, "needs_web": false, "prompt": "What is the capital of France?" },
+  { "id": 12, "needs_web": false, "prompt": "How do HTTP GET and POST requests differ?" },
+  { "id": 13, "needs_web": false, "prompt": "What is the time complexity of binary search?" },
+  { "id": 14, "needs_web": false, "prompt": "Explain the difference between a stack and a queue." },
+  { "id": 15, "needs_web": false, "prompt": "What is 15 percent of 240?" },
+  { "id": 16, "needs_web": false, "prompt": "What does ACID stand for in databases?" },
+  { "id": 17, "needs_web": false, "prompt": "Why does ice float on water?" },
+  { "id": 18, "needs_web": false, "prompt": "What is the boiling point of water at sea level in Celsius?" },
+  { "id": 19, "needs_web": false, "prompt": "How does a hash table handle collisions?" },
+  { "id": 20, "needs_web": false, "prompt": "What is the Pythagorean theorem?" }
+]
