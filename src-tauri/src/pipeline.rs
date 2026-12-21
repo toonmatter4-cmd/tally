@@ -722,4 +722,37 @@ mod tests {
             Some("Timed out. Press Ctrl+Alt+R to retry.")
         );
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn failover_clears_partial_text_before_new_answer() {
+        let (ctrl, _) = make_ctrl();
+        let h = ctrl.start_listen(vec![1]).unwrap();
+        assert!(ctrl.try_set_key_status(
+            &h,
+            crate::status::KeyStatus {
+                slot: 1,
+                total: 3,
+                provider: "groq".to_string(),
+                health: "ok".to_string(),
+            }
+        ));
+        assert!(ctrl.try_append_answer_delta(&h, "- Partial from slot 1".to_string()));
+        assert_eq!(ctrl.displayed_answer(), "- Partial from slot 1");
+
+        // Failover to slot 2 clears partial text first so nothing is duplicated.
+        assert!(ctrl.try_clear_partial_for_retry(&h));
+        assert_eq!(ctrl.displayed_answer(), "");
+        assert!(ctrl.try_set_key_status(
+            &h,
+            crate::status::KeyStatus {
+                slot: 2,
+                total: 3,
+                provider: "groq".to_string(),
+                health: "ok".to_string(),
+            }
+        ));
+        assert!(ctrl.try_append_answer_delta(&h, "- Full from slot 2".to_string()));
+        assert_eq!(ctrl.displayed_answer(), "- Full from slot 2");
+        assert_eq!(ctrl.status().key.slot, 2);
+    }
 }

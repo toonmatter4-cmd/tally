@@ -309,8 +309,18 @@ async fn start_chunked_sse_server(
     (addr, shutdown)
 }
 
+fn ensure_rustls_ring() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
 fn client() -> reqwest::Client {
+    ensure_rustls_ring();
     reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))
         .build()
         .unwrap()

@@ -590,6 +590,49 @@ impl OperationController {
         ok
     }
 
+    /// Clears any partially displayed answer/sources before a failover or retry attempt so text
+    /// is never duplicated on the overlay.
+    #[allow(dead_code)] // wired into live failover chain in 2H
+    pub fn try_clear_partial_for_retry(&self, handle: &OpHandle) -> bool {
+        let (ok, epoch, payload) = {
+            let mut s = lock(&self.state);
+            if !s.is_current(handle) {
+                drop_stale(handle);
+                return false;
+            }
+            s.displayed_answer.clear();
+            s.displayed_sources.clear();
+            s.displayed_tags.clear();
+            s.op_state = OpState::Thinking;
+            s.op_since = now_millis();
+            (true, s.epoch, s.status_payload())
+        };
+        if ok {
+            tracing::info!(
+                op_id = handle.op_id,
+                epoch,
+                "cleared partial answer before failover/retry"
+            );
+            self.sink.emit_status(payload);
+        }
+        ok
+    }
+
+    #[allow(dead_code)] // wired into live failover chain in 2H
+    pub fn try_set_key_status(&self, handle: &OpHandle, key: KeyStatus) -> bool {
+        let payload = {
+            let mut s = lock(&self.state);
+            if !s.is_current(handle) {
+                drop_stale(handle);
+                return false;
+            }
+            s.key = key;
+            s.status_payload()
+        };
+        self.sink.emit_status(payload);
+        true
+    }
+
     pub fn try_append_answer_delta(&self, handle: &OpHandle, delta: String) -> bool {
         let (ok, payload) = {
             let mut s = lock(&self.state);

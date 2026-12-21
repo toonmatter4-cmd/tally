@@ -8,16 +8,22 @@
 //! Panic does not wipe the real audio buffer.
 
 mod audio;
+#[allow(dead_code)] // wired into UI & live chain in 2F–2H
+mod capabilities;
 mod defaults;
 mod diag;
 mod errors;
 mod hit_test;
 mod hotkeys;
+#[allow(dead_code)] // wired into UI & live chain in 2F–2H
+mod key_pool;
 mod log;
 mod operation;
 mod overlay;
 mod panic;
 mod pipeline;
+#[allow(dead_code)] // wired into UI & live chain in 2F–2H
+mod providers;
 mod settings_store;
 mod status;
 
