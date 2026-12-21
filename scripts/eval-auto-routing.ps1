@@ -67,6 +67,30 @@ Write-Host "`nRunning 20-prompt auto-routing eval on openai/gpt-oss-20b..." -For
 Write-Host ("{0,-3} {1,-8} {2,-9} {3,-8} {4,-10} {5}" -f "ID", "Expect", "Escalated", "Sources", "Pass1(ms)", "Prompt")
 Write-Host ("-" * 92)
 
+function Invoke-GroqWithRetry {
+    param(
+        [string]$Uri,
+        [hashtable]$Headers,
+        [string]$Body,
+        [int]$TimeoutSec
+    )
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        try {
+            return Invoke-RestMethod -Uri $Uri -Headers $Headers -Method Post -ContentType "application/json" -Body $Body -TimeoutSec $TimeoutSec
+        } catch {
+            $status = $null
+            if ($_.Exception.Response) {
+                $status = [int]$_.Exception.Response.StatusCode
+            }
+            if ($status -eq 429 -and $attempt -lt 3) {
+                Start-Sleep -Seconds 22
+                continue
+            }
+            throw
+        }
+    }
+}
+
 try {
     foreach ($item in $prompts) {
         $body1 = @{
@@ -82,7 +106,7 @@ try {
 
         $sw1 = [System.Diagnostics.Stopwatch]::StartNew()
         try {
-            $resp1 = Invoke-RestMethod -Uri $url -Headers $headers -Method Post -ContentType "application/json" -Body $body1 -TimeoutSec 30
+            $resp1 = Invoke-GroqWithRetry -Uri $url -Headers $headers -Body $body1 -TimeoutSec 30
             $sw1.Stop()
             $text1 = [string]$resp1.choices[0].message.content
             $escalated = Is-NeedsWebMarker -Text $text1
@@ -90,7 +114,7 @@ try {
             $sw1.Stop()
             $expErr = if ($item.needs_web) { "WEB" } else { "NO_WEB" }
             Write-Host ("{0,-3} {1,-8} {2,-9} {3,-8} {4,-10} {5}" -f $item.id, $expErr, "ERROR", "-", $sw1.ElapsedMilliseconds, $item.prompt) -ForegroundColor Red
-            Start-Sleep -Seconds 2
+            Start-Sleep -Seconds 15
             continue
         }
 
@@ -117,7 +141,7 @@ try {
                 tool_choice       = "required"
             } | ConvertTo-Json -Depth 6
             try {
-                $resp2 = Invoke-RestMethod -Uri $url -Headers $headers -Method Post -ContentType "application/json" -Body $body2 -TimeoutSec 45
+                $resp2 = Invoke-GroqWithRetry -Uri $url -Headers $headers -Body $body2 -TimeoutSec 45
                 $tools = $resp2.choices[0].message.executed_tools
                 $count = 0
                 if ($tools) {
@@ -138,7 +162,8 @@ try {
         $ok = ($escalated -eq [bool]$item.needs_web)
         $color = if ($ok) { "Green" } else { "Yellow" }
         Write-Host ("{0,-3} {1,-8} {2,-9} {3,-8} {4,-10} {5}" -f $item.id, $expectLabel, $escLabel, $sourcesCount, $sw1.ElapsedMilliseconds, $item.prompt) -ForegroundColor $color
-        Start-Sleep -Seconds 2
+        $waitSec = if ($escalated) { 20 } else { 3 }
+        Start-Sleep -Seconds $waitSec
     }
 
     Write-Host ("-" * 92)
