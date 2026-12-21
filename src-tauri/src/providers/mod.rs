@@ -114,6 +114,9 @@ pub enum ProviderError {
     CapabilityUnsupported { detail: String },
     /// 400 caused by a bad or unsupported request parameter (report to user, do NOT set `No`).
     BadParameter { detail: String },
+    /// 400 caused by a bad image, malformed request, or unrecognized 400 (report to user,
+    /// keep old capability value, do NOT set `No`).
+    BadRequest { detail: String },
     /// 5xx or transient HTTP error.
     ServerError { status: u16 },
     /// Network / connection error.
@@ -145,6 +148,7 @@ impl ProviderError {
                 model_id: model_id.to_string(),
                 task: format!("{task} (parameter rejected: {detail})"),
             },
+            Self::BadRequest { .. } => TallyError::NetworkDown,
             Self::ServerError { .. } | Self::MalformedResponse => TallyError::NetworkDown,
             Self::Network => TallyError::NetworkDown,
             Self::TimedOut => TallyError::TimedOut,
@@ -153,13 +157,56 @@ impl ProviderError {
     }
 
     /// True when a probe failure should record capability `No` (strictly `ModelRetired` or
-    /// `CapabilityUnsupported`, never `BadParameter`, `429`, `5xx`, or timeouts).
+    /// explicit `CapabilityUnsupported`, never `BadParameter`, `BadRequest`, `429`, `5xx`, or timeouts).
     pub fn marks_capability_no(&self) -> bool {
         matches!(
             self,
             Self::ModelRetired { .. } | Self::CapabilityUnsupported { .. }
         )
     }
+
+    /// Plain-English status + sanitized provider detail for Settings > Models probe output.
+    pub fn probe_detail(&self, api_key: &str) -> String {
+        match self {
+            Self::Unauthorized => "HTTP 401/403: key rejected".to_string(),
+            Self::RateLimited { retry_after_secs } => match retry_after_secs {
+                Some(s) => format!("HTTP 429: rate-limited (retry in ~{s}s)"),
+                None => "HTTP 429: rate-limited".to_string(),
+            },
+            Self::ModelRetired { model_id } => format!("HTTP 404: model not found ({model_id})"),
+            Self::CapabilityUnsupported { detail } => {
+                format!("HTTP 400: {}", sanitize_provider_detail(detail, api_key))
+            }
+            Self::BadParameter { detail } => {
+                format!("HTTP 400: {}", sanitize_provider_detail(detail, api_key))
+            }
+            Self::BadRequest { detail } => {
+                format!("HTTP 400: {}", sanitize_provider_detail(detail, api_key))
+            }
+            Self::ServerError { status } => format!("HTTP {status}: server error"),
+            Self::Network => "network error".to_string(),
+            Self::TimedOut => "timed out".to_string(),
+            Self::Cancelled => "cancelled".to_string(),
+            Self::MalformedResponse => "unexpected response format".to_string(),
+        }
+    }
+}
+
+/// Removes any API key or base64 image data from provider error text before showing or logging it.
+pub fn sanitize_provider_detail(text: &str, api_key: &str) -> String {
+    let mut out = text.to_string();
+    let trimmed_key = api_key.trim();
+    if !trimmed_key.is_empty() {
+        out = out.replace(trimmed_key, "[redacted]");
+    }
+    while let Some(start) = out.find("data:image/") {
+        let rest = &out[start..];
+        let end = rest
+            .find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == ')' || c == '}')
+            .unwrap_or(rest.len());
+        out.replace_range(start..start + end, "[image-data-removed]");
+    }
+    out.chars().take(200).collect()
 }
 
 /// Parses a `retry-after` header value (integer seconds) safely.
@@ -167,8 +214,11 @@ pub fn parse_retry_after(value: Option<&str>) -> Option<u64> {
     value?.trim().parse::<u64>().ok()
 }
 
-/// Classifies an HTTP 400 error message as either an unsupported **parameter** (reported to
-/// the user, never marks the model incapable) or an unsupported **capability**.
+/// Classifies an HTTP 400 error message strictly:
+/// 1. Unsupported parameter -> `BadParameter` (reported, does NOT mark `No`).
+/// 2. Explicit model-lacks-capability rejection -> `CapabilityUnsupported` (marks `No`).
+/// 3. Anything else (bad image, too-small image, generic 400) -> `BadRequest` (shows
+///    `"couldn't test"` and keeps the old capability value).
 pub fn classify_400(body: &str) -> ProviderError {
     let lower = body.to_ascii_lowercase();
     let param_hints = [
@@ -192,22 +242,43 @@ pub fn classify_400(body: &str) -> ProviderError {
             detail: short_detail(body),
         };
     }
-    ProviderError::CapabilityUnsupported {
+    let capability_hints = [
+        "does not support image",
+        "does not support vision",
+        "does not support multimodal",
+        "not support image",
+        "image input is not supported",
+        "image input not supported",
+        "vision is not supported",
+        "vision not supported",
+        "multimodal is not supported",
+        "is not a vision model",
+        "not a vision model",
+        "model does not support audio",
+        "does not support transcription",
+        "does not support tool",
+    ];
+    if capability_hints.iter().any(|h| lower.contains(h)) {
+        return ProviderError::CapabilityUnsupported {
+            detail: short_detail(body),
+        };
+    }
+    ProviderError::BadRequest {
         detail: short_detail(body),
     }
 }
 
 fn short_detail(body: &str) -> String {
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
-        if let Some(msg) = v
-            .get("error")
+    let raw = if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+        v.get("error")
             .and_then(|e| e.get("message"))
             .and_then(|m| m.as_str())
-        {
-            return msg.chars().take(120).collect();
-        }
-    }
-    body.trim().chars().take(120).collect()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| body.trim().to_string())
+    } else {
+        body.trim().to_string()
+    };
+    sanitize_provider_detail(&raw, "")
 }
 
 /// Installs the `ring` rustls crypto provider once (no CMake/NASM/LLVM needed on Windows)
@@ -273,6 +344,20 @@ mod tests {
         let e2 = classify_400(r#"{"error":{"message":"Model does not support image input"}}"#);
         assert!(matches!(e2, ProviderError::CapabilityUnsupported { .. }));
         assert!(e2.marks_capability_no());
+
+        // Bad image / too-small image / generic 400 must NOT mark capability No!
+        let e3 =
+            classify_400(r#"{"error":{"message":"invalid image data: minimum size is 28x28"}}"#);
+        assert!(matches!(e3, ProviderError::BadRequest { .. }));
+        assert!(!e3.marks_capability_no());
+
+        // Sanitizer strips both API key and data:image base64 payload.
+        let dirty = "bad key gsk_SECRET_999 with data:image/png;base64,iVBORw0KGgoAAAANS end";
+        let clean = sanitize_provider_detail(dirty, "gsk_SECRET_999");
+        assert!(!clean.contains("gsk_SECRET_999"));
+        assert!(!clean.contains("iVBORw0KGgo"));
+        assert!(clean.contains("[redacted]"));
+        assert!(clean.contains("[image-data-removed]"));
 
         assert!(!ProviderError::RateLimited {
             retry_after_secs: Some(30)

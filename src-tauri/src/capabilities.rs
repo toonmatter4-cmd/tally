@@ -22,14 +22,80 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-/// Minimal valid 1x1 solid red PNG (in memory, never written to disk) for the vision probe.
-const TINY_RED_PNG: &[u8] = &[
-    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
-    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
-    0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
-    0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
-    0x44, 0xAE, 0x42, 0x60, 0x82,
-];
+/// Vision probe image dimensions (large enough for strict vision encoders such as Qwen).
+pub const VISION_PROBE_SIZE: u32 = 64;
+
+/// Builds a valid uncompressed 64x64 solid-red RGB PNG strictly in memory (zero extra crates,
+/// never written to disk) for the vision capability probe.
+pub fn solid_red_png(width: u32, height: u32) -> Vec<u8> {
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc: u32 = 0xFFFF_FFFF;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn adler32(data: &[u8]) -> u32 {
+        const MOD: u32 = 65_521;
+        let (mut a, mut b) = (1u32, 0u32);
+        for &byte in data {
+            a = (a + u32::from(byte)) % MOD;
+            b = (b + a) % MOD;
+        }
+        (b << 16) | a
+    }
+
+    fn push_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(chunk_type);
+        out.extend_from_slice(data);
+        let crc = crc32(&out[start..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+    }
+
+    let row_len = 1 + (width as usize) * 3; // filter byte + RGB pixels
+    let mut row = Vec::with_capacity(row_len);
+    row.push(0); // filter type: None
+    for _ in 0..width {
+        row.extend_from_slice(&[255, 0, 0]); // solid red
+    }
+    let mut raw = Vec::with_capacity(row_len * (height as usize));
+    for _ in 0..height {
+        raw.extend_from_slice(&row);
+    }
+
+    // Valid zlib wrapper with stored (uncompressed) deflate block(s) (max 65535 bytes per block).
+    let mut zlib = Vec::with_capacity(raw.len() + 32);
+    zlib.extend_from_slice(&[0x78, 0x01]);
+    let chunks: Vec<&[u8]> = raw.chunks(65_535).collect();
+    for (i, chunk) in chunks.iter().enumerate() {
+        let bfinal = u8::from(i + 1 == chunks.len());
+        let len = chunk.len() as u16;
+        let nlen = !len;
+        zlib.push(bfinal); // BTYPE=00 (stored)
+        zlib.extend_from_slice(&len.to_le_bytes());
+        zlib.extend_from_slice(&nlen.to_le_bytes());
+        zlib.extend_from_slice(chunk);
+    }
+    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+    let mut png = Vec::with_capacity(zlib.len() + 64);
+    png.extend_from_slice(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]); // 8-bit RGB, no interlace
+    push_chunk(&mut png, b"IHDR", &ihdr);
+    push_chunk(&mut png, b"IDAT", &zlib);
+    push_chunk(&mut png, b"IEND", &[]);
+    png
+}
 
 /// Builds a tiny valid 16 kHz mono 16-bit silent WAV (1 second, in memory) for the STT probe.
 pub fn silent_wav_1s() -> Vec<u8> {
@@ -85,7 +151,7 @@ pub async fn probe_chat(
     Ok(())
 }
 
-/// Runs a `vision` probe (1x1 red PNG in memory) through the real adapter.
+/// Runs a `vision` probe (64x64 solid red PNG in memory) through the real adapter.
 pub async fn probe_vision(
     groq: &GroqAdapter,
     gemini: &GeminiAdapter,
@@ -99,7 +165,7 @@ pub async fn probe_vision(
         user_text: "What color is this image?".to_string(),
         image: Some(ImagePart {
             mime_type: "image/png".to_string(),
-            bytes: TINY_RED_PNG.to_vec(),
+            bytes: solid_red_png(VISION_PROBE_SIZE, VISION_PROBE_SIZE),
         }),
         stream: false,
         enable_browser_search: false,
@@ -446,6 +512,25 @@ impl CapabilityRegistry {
             .filter(|m| {
                 let states: Vec<TriState> = req.iter().map(|c| self.get(provider, m, *c)).collect();
                 states.iter().all(|s| *s != TriState::No) && states.contains(&TriState::Unknown)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Models from `known_models` that have at least one `No` required capability (so the UI can
+    /// still offer a `Test` button to re-probe and replace a stale/wrong cached `No`).
+    pub fn failed_for_task(
+        &self,
+        provider: ProviderId,
+        known_models: &[String],
+        task: TaskKind,
+    ) -> Vec<String> {
+        let req = task.required_capabilities();
+        known_models
+            .iter()
+            .filter(|m| {
+                req.iter()
+                    .any(|c| self.get(provider, m, *c) == TriState::No)
             })
             .cloned()
             .collect()
@@ -816,5 +901,74 @@ mod tests {
         let tasks: Vec<TaskKind> = groq_targets.iter().map(|t| t.task).collect();
         assert_eq!(tasks, vec![TaskKind::Chat, TaskKind::Stt]);
         assert!(build_first_run_targets(&m, ProviderId::Gemini).is_empty());
+    }
+
+    #[test]
+    fn bad_request_keeps_old_value_and_wrong_cached_no_can_be_overwritten_by_reprobe() {
+        let mut reg = CapabilityRegistry::seeded();
+        let bad_img = ProviderError::BadRequest {
+            detail: "image is too small".to_string(),
+        };
+        let err = reg
+            .record_probe(
+                ProviderId::Groq,
+                "qwen/qwen3.8-27b",
+                Capability::Vision,
+                Err(&bad_img),
+                100,
+            )
+            .unwrap_err();
+        assert_eq!(err, "couldn't test");
+        assert_eq!(
+            reg.get(ProviderId::Groq, "qwen/qwen3.8-27b", Capability::Vision),
+            TriState::Unknown
+        );
+
+        // Simulate a wrong cached No, verify it appears in failed_for_task (re-testable),
+        // then overwrite it with Yes on a passing re-probe.
+        let cap_no = ProviderError::CapabilityUnsupported {
+            detail: "does not support image input".to_string(),
+        };
+        reg.record_probe(
+            ProviderId::Groq,
+            "qwen/qwen3.8-27b",
+            Capability::Vision,
+            Err(&cap_no),
+            200,
+        )
+        .unwrap();
+        assert_eq!(
+            reg.failed_for_task(
+                ProviderId::Groq,
+                &["qwen/qwen3.8-27b".to_string()],
+                TaskKind::Vision
+            ),
+            vec!["qwen/qwen3.8-27b"]
+        );
+        reg.record_probe(
+            ProviderId::Groq,
+            "qwen/qwen3.8-27b",
+            Capability::Vision,
+            Ok(()),
+            300,
+        )
+        .unwrap();
+        assert_eq!(
+            reg.get(ProviderId::Groq, "qwen/qwen3.8-27b", Capability::Vision),
+            TriState::Yes
+        );
+    }
+
+    #[test]
+    fn solid_red_png_has_valid_header_and_64x64_dimensions() {
+        let png = solid_red_png(VISION_PROBE_SIZE, VISION_PROBE_SIZE);
+        assert_eq!(
+            &png[0..8],
+            &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
+        );
+        assert_eq!(&png[12..16], b"IHDR");
+        let w = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
+        let h = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
+        assert_eq!((w, h), (64, 64));
     }
 }

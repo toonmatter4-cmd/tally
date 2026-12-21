@@ -94,6 +94,7 @@ pub struct TaskModelsView {
     pub note: Option<String>,
     pub eligible: Vec<ModelBadgeItem>,
     pub untested: Vec<ModelBadgeItem>,
+    pub failed: Vec<ModelBadgeItem>,
     pub ineligible_count: usize,
 }
 
@@ -137,9 +138,8 @@ fn build_task_view(
 ) -> TaskModelsView {
     let eligible_ids = reg.eligible_for_task(spec.provider, known_ids, spec.task_kind);
     let untested_ids = reg.untested_for_task(spec.provider, known_ids, spec.task_kind);
-    let ineligible_count = known_ids
-        .len()
-        .saturating_sub(eligible_ids.len() + untested_ids.len());
+    let failed_ids = reg.failed_for_task(spec.provider, known_ids, spec.task_kind);
+    let ineligible_count = failed_ids.len();
     let eligible = eligible_ids
         .into_iter()
         .map(|id| {
@@ -148,6 +148,13 @@ fn build_task_view(
         })
         .collect();
     let untested = untested_ids
+        .into_iter()
+        .map(|id| {
+            let caps = reg.capabilities_of(spec.provider, &id);
+            ModelBadgeItem::from_caps(id, caps)
+        })
+        .collect();
+    let failed = failed_ids
         .into_iter()
         .map(|id| {
             let caps = reg.capabilities_of(spec.provider, &id);
@@ -165,6 +172,7 @@ fn build_task_view(
         note: spec.note,
         eligible,
         untested,
+        failed,
         ineligible_count,
     }
 }
@@ -547,6 +555,7 @@ pub async fn probe_single_model_inner(
                 model,
                 Capability::Chat,
                 r.as_ref(),
+                &ctx.api_key,
                 now,
                 "chat",
                 &mut msgs,
@@ -559,6 +568,7 @@ pub async fn probe_single_model_inner(
                 model,
                 Capability::StreamingChat,
                 rs.as_ref(),
+                &ctx.api_key,
                 now,
                 "stream",
                 &mut msgs,
@@ -573,6 +583,7 @@ pub async fn probe_single_model_inner(
                 model,
                 Capability::Chat,
                 rc.as_ref(),
+                &ctx.api_key,
                 now,
                 "chat",
                 &mut msgs,
@@ -585,6 +596,7 @@ pub async fn probe_single_model_inner(
                 model,
                 Capability::Vision,
                 rv.as_ref(),
+                &ctx.api_key,
                 now,
                 "vision",
                 &mut msgs,
@@ -597,6 +609,7 @@ pub async fn probe_single_model_inner(
                 model,
                 Capability::StreamingChat,
                 rs.as_ref(),
+                &ctx.api_key,
                 now,
                 "stream",
                 &mut msgs,
@@ -614,6 +627,7 @@ pub async fn probe_single_model_inner(
                 model,
                 Capability::Stt,
                 r.as_ref(),
+                &ctx.api_key,
                 now,
                 "stt",
                 &mut msgs,
@@ -641,6 +655,7 @@ fn record_step<T>(
     model: &str,
     cap: Capability,
     res: Result<&T, &ProviderError>,
+    api_key: &str,
     now_ms: u64,
     label: &str,
     msgs: &mut Vec<String>,
@@ -650,7 +665,11 @@ fn record_step<T>(
         Ok(TriState::Yes) => msgs.push(format!("{label}=yes")),
         Ok(TriState::No) => {
             *all_ok = false;
-            msgs.push(format!("{label}=no"));
+            let detail = res
+                .err()
+                .map(|e| format!(" ({})", e.probe_detail(api_key)))
+                .unwrap_or_default();
+            msgs.push(format!("{label}=no{detail}"));
         }
         Ok(TriState::Unknown) => {
             *all_ok = false;
@@ -658,7 +677,11 @@ fn record_step<T>(
         }
         Err(reason) => {
             *all_ok = false;
-            msgs.push(format!("{label}: {reason}"));
+            let detail = res
+                .err()
+                .map(|e| format!(" ({})", e.probe_detail(api_key)))
+                .unwrap_or_default();
+            msgs.push(format!("{label}: {reason}{detail}"));
         }
     }
 }
@@ -672,6 +695,7 @@ fn friendly_probe_error(err: &ProviderError) -> &'static str {
         ProviderError::Network => "network error",
         ProviderError::ModelRetired { .. } => "model not found / retired",
         ProviderError::BadParameter { .. } => "bad parameter",
+        ProviderError::BadRequest { .. } => "bad request (400)",
         ProviderError::CapabilityUnsupported { .. } => "not supported",
         ProviderError::Cancelled => "cancelled",
         ProviderError::MalformedResponse => "unexpected response format",

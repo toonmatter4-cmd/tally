@@ -559,6 +559,58 @@
         card.appendChild(details);
       }
 
+      if (t.failed && t.failed.length) {
+        var fDetails = document.createElement('details');
+        fDetails.className = 'untested-details';
+        if (t.failed.some(function (m) { return Boolean(m.isPreview); })) {
+          fDetails.open = true;
+        }
+        var fSummary = document.createElement('summary');
+        fSummary.textContent = 'Previously failed — re-test (' + t.failed.length + ')';
+        fDetails.appendChild(fSummary);
+
+        t.failed.forEach(function (m) {
+          var row = document.createElement('div');
+          row.className = 'untested-row';
+
+          var left = document.createElement('div');
+          left.className = 'untested-id';
+          var idSpan = document.createElement('span');
+          idSpan.textContent = m.id;
+          left.appendChild(idSpan);
+          left.appendChild(renderCapBadges(m));
+
+          var retestBtn = document.createElement('button');
+          retestBtn.type = 'button';
+          retestBtn.className = 'secondary';
+          retestBtn.textContent = 'Test';
+          var hasKey = t.provider === 'groq' ? state.hasGroqKey : state.hasGeminiKey;
+          retestBtn.disabled = !hasKey || t.taskKind === 'web_search';
+          retestBtn.addEventListener('click', function () {
+            retestBtn.disabled = true;
+            showMsg('models-msg', 'Re-testing ' + m.id + '…', true);
+            invoke('probe_model', {
+              provider: t.provider,
+              modelId: m.id,
+              task: t.taskKind,
+            })
+              .then(function (res) {
+                renderModels(res.state);
+                showMsg('models-msg', res.message, res.ok);
+              })
+              .catch(function (err) {
+                retestBtn.disabled = false;
+                showMsg('models-msg', String(err), false);
+              });
+          });
+
+          row.appendChild(left);
+          row.appendChild(retestBtn);
+          fDetails.appendChild(row);
+        });
+        card.appendChild(fDetails);
+      }
+
       list.appendChild(card);
     });
     window.TallyTooltips.initTooltips(document);
