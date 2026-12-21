@@ -3,7 +3,8 @@
 
 use crate::defaults::{
     DEFAULT_BUFFER_SECS, DEFAULT_FONT_SIZE_PX, DEFAULT_GROQ_CHAT_MODEL, DEFAULT_GROQ_STT_MODEL,
-    DEFAULT_GROQ_WEB_MODEL, DEFAULT_OPACITY_PERCENT, MAX_BUFFER_SECS, MIN_BUFFER_SECS,
+    DEFAULT_GROQ_VISION_MODEL, DEFAULT_GROQ_WEB_MODEL, DEFAULT_OPACITY_PERCENT, MAX_BUFFER_SECS,
+    MIN_BUFFER_SECS,
 };
 use crate::hotkeys::{default_bindings, HotkeyAction};
 use crate::providers::ProviderId;
@@ -219,7 +220,7 @@ impl Default for ModelSettings {
     fn default() -> Self {
         Self {
             chat_groq: DEFAULT_GROQ_CHAT_MODEL.to_string(),
-            vision_groq: None,
+            vision_groq: Some(DEFAULT_GROQ_VISION_MODEL.to_string()),
             stt_groq: DEFAULT_GROQ_STT_MODEL.to_string(),
             web_groq: DEFAULT_GROQ_WEB_MODEL.to_string(),
             gemini_fallback: None,
@@ -545,11 +546,14 @@ mod tests {
     }
 
     #[test]
-    fn model_settings_keep_vision_and_gemini_unset_by_default() {
+    fn model_settings_default_vision_approved_and_gemini_unset() {
         let mut s = Settings::default();
         assert_eq!(s.models.chat_groq, DEFAULT_GROQ_CHAT_MODEL);
         assert_eq!(s.models.stt_groq, DEFAULT_GROQ_STT_MODEL);
-        assert_eq!(s.models.vision_groq, None);
+        assert_eq!(
+            s.models.vision_groq.as_deref(),
+            Some(DEFAULT_GROQ_VISION_MODEL)
+        );
         assert_eq!(s.models.gemini_fallback, None);
         assert!(!s.models.first_run_probed);
 

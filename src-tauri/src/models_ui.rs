@@ -216,14 +216,10 @@ pub fn build_models_view(
     }
     gemini_known.sort();
 
-    let vision_note = if selected.vision_groq.is_none() {
-        Some(
-            "No Vision default set yet. qwen/qwen3.8-27b is Preview on Groq — click Refresh live models, test it below, and approve before setting it as default."
-                .to_string(),
-        )
-    } else {
-        None
-    };
+    let vision_note = Some(
+        "qwen/qwen3.8-27b is Preview on Groq (verified chat=yes, vision=yes, stream=yes on 2026-12-21) and is guarded by startup drift checks."
+            .to_string(),
+    );
 
     let gemini_note = if selected.gemini_fallback.is_none() {
         Some(
@@ -757,7 +753,10 @@ mod tests {
         recompute_missing_warnings(&selected, &mut live);
         assert_eq!(
             live.warnings,
-            vec!["Model openai/gpt-oss-20b is no longer available. Choose another in Settings > Models."]
+            vec![
+                "Model openai/gpt-oss-20b is no longer available. Choose another in Settings > Models.",
+                "Model qwen/qwen3.8-27b is no longer available. Choose another in Settings > Models.",
+            ]
         );
     }
 }

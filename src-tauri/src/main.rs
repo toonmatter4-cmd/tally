@@ -14,7 +14,7 @@ mod diag;
 mod errors;
 mod hit_test;
 mod hotkeys;
-#[allow(dead_code)] // wired into live chain in 2H
+#[allow(dead_code)] // remaining helpers wired in Phases 3–5
 mod key_pool;
 mod keystore;
 mod log;
@@ -23,7 +23,7 @@ mod operation;
 mod overlay;
 mod panic;
 mod pipeline;
-#[allow(dead_code)] // wired into live chain in 2H
+#[allow(dead_code)] // remaining helpers wired in Phases 3–5
 mod providers;
 mod settings_store;
 mod status;
@@ -730,6 +730,105 @@ fn reset_model_settings(
     save_model_selection(settings_state, keys, models_state, defaults)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TestPromptResult {
+    ok: bool,
+    message: String,
+}
+
+/// Sends a typed prompt through the real Groq/Gemini failover chain and streams the answer
+/// into the overlay card (Phase 2H).
+/// - NEVER logs the prompt text.
+/// - Does NOT replace `last_input`.
+/// - Stopped immediately by Cancel (`Ctrl+Alt+X`) or Panic (`Ctrl+Alt+Z`).
+#[tauri::command]
+async fn send_test_prompt(
+    controller: tauri::State<'_, Arc<OperationController>>,
+    settings_state: tauri::State<'_, Arc<SettingsState>>,
+    keys: tauri::State<'_, Arc<KeyRuntimeState>>,
+    models_state: tauri::State<'_, Arc<ModelsRuntimeState>>,
+    prompt: String,
+) -> Result<TestPromptResult, String> {
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() {
+        return Err("Type a prompt first.".to_string());
+    }
+    let handle = controller
+        .start_test_prompt()
+        .map_err(|e| e.user_message())?;
+
+    let mut default_models = BTreeMap::new();
+    let selected = lock(&settings_state.settings).models.clone();
+    default_models.insert(ProviderId::Groq, selected.chat_groq.clone());
+    if let Some(gem) = selected.gemini_fallback.filter(|s| !s.is_empty()) {
+        default_models.insert(ProviderId::Gemini, gem);
+    }
+
+    let req = providers::ChatRequest {
+        model: selected.chat_groq,
+        system_prompt: Some(
+            "Reply concisely in 2 to 3 short bullet points. No filler.".to_string(),
+        ),
+        user_text: trimmed.to_string(),
+        image: None,
+        stream: true,
+        enable_browser_search: false,
+    };
+
+    let started = StdInstant::now();
+    let res = key_pool::run_chat_with_failover(
+        controller.inner(),
+        &handle,
+        &keys.pool,
+        &models_state.registry,
+        &keys.groq,
+        &keys.gemini,
+        &default_models,
+        &req,
+        defaults::CHAT_FIRST_TOKEN_TIMEOUT,
+        Duration::from_millis(250),
+    )
+    .await;
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    match res {
+        Ok(resp) => {
+            controller.try_finish(&handle, vec![], vec![]);
+            tracing::info!(
+                action = "send_test_prompt",
+                op_id = handle.op_id,
+                latency_ms = latency_ms,
+                answer_len = resp.text.len(),
+                "test prompt finished"
+            );
+            Ok(TestPromptResult {
+                ok: true,
+                message: format!("Streamed to overlay in {latency_ms} ms."),
+            })
+        }
+        Err(errors::TallyError::Cancelled) => Ok(TestPromptResult {
+            ok: false,
+            message: "Cancelled.".to_string(),
+        }),
+        Err(err) => {
+            let msg = err.user_message();
+            controller.try_fail(&handle, err);
+            tracing::warn!(
+                action = "send_test_prompt",
+                op_id = handle.op_id,
+                latency_ms = latency_ms,
+                error = "failed",
+                "test prompt failed"
+            );
+            Ok(TestPromptResult {
+                ok: false,
+                message: msg,
+            })
+        }
+    }
+}
+
 #[tauri::command]
 fn get_logs(ring: tauri::State<'_, Arc<LogRing>>, level: String) -> Vec<LogEntry> {
     ring.entries(&level)
@@ -829,6 +928,7 @@ fn main() {
             probe_model,
             save_model_selection,
             reset_model_settings,
+            send_test_prompt,
             hide_settings,
             quit_app
         ])

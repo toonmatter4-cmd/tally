@@ -27,10 +27,12 @@ pub const MAX_BUFFER_SECS: u32 = 120;
 pub const DEFAULT_FONT_SIZE_PX: u32 = 16;
 pub const DEFAULT_OPACITY_PERCENT: u32 = 70;
 
-/// Verified non-preview default model IDs (last verified: 2026-12-16).
-/// - `qwen/qwen3.8-27b` is Preview on Groq and is NOT approved as the Vision default yet.
+/// Verified default model IDs (last verified: 2026-12-21).
+/// - `qwen/qwen3.8-27b` is Preview on Groq; approved by user on 2026-12-21 after live probe
+///   passed `chat=yes, vision=yes, stream=yes` (guarded by startup drift checks).
 /// - No Gemini default model is hardcoded until live `/v1beta/models`, probes, and user approval.
 pub const DEFAULT_GROQ_CHAT_MODEL: &str = "openai/gpt-oss-20b";
+pub const DEFAULT_GROQ_VISION_MODEL: &str = "qwen/qwen3.8-27b";
 pub const DEFAULT_GROQ_STT_MODEL: &str = "whisper-large-v3-turbo";
 pub const DEFAULT_GROQ_WEB_MODEL: &str = "openai/gpt-oss-20b";
 pub const CANDIDATE_GROQ_VISION_MODEL: &str = "qwen/qwen3.8-27b";

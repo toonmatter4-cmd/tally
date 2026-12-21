@@ -899,7 +899,7 @@ mod tests {
         let m = ModelSettings::default();
         let groq_targets = build_first_run_targets(&m, ProviderId::Groq);
         let tasks: Vec<TaskKind> = groq_targets.iter().map(|t| t.task).collect();
-        assert_eq!(tasks, vec![TaskKind::Chat, TaskKind::Stt]);
+        assert_eq!(tasks, vec![TaskKind::Chat, TaskKind::Vision, TaskKind::Stt]);
         assert!(build_first_run_targets(&m, ProviderId::Gemini).is_empty());
     }
 

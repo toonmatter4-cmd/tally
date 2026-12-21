@@ -641,9 +641,44 @@
     invoke('reset_model_settings')
       .then(function (state) {
         renderModels(state);
-        showMsg('models-msg', 'Model selections reset to defaults (Vision and Gemini stay unset until approved).', true);
+        showMsg('models-msg', 'Model selections reset to defaults (Vision uses qwen/qwen3.8-27b; Gemini stays unset until approved).', true);
       })
       .catch(function (err) { showMsg('models-msg', String(err), false); });
+  });
+
+  $('test-prompt-send').addEventListener('click', function () {
+    var input = $('test-prompt-input');
+    var btn = $('test-prompt-send');
+    var msgEl = $('test-prompt-msg');
+    var prompt = input.value;
+    if (!prompt || !prompt.trim()) {
+      msgEl.hidden = false;
+      msgEl.className = 'slot-msg err';
+      msgEl.textContent = 'Type a short prompt first.';
+      return;
+    }
+    btn.disabled = true;
+    msgEl.hidden = false;
+    msgEl.className = 'slot-msg ok';
+    msgEl.textContent = 'Streaming to overlay… (Ctrl+Alt+X cancels, Ctrl+Alt+Z panics)';
+    invoke('send_test_prompt', { prompt: prompt })
+      .then(function (res) {
+        btn.disabled = false;
+        msgEl.className = 'slot-msg ' + (res.ok ? 'ok' : 'err');
+        msgEl.textContent = res.message;
+      })
+      .catch(function (err) {
+        btn.disabled = false;
+        msgEl.className = 'slot-msg err';
+        msgEl.textContent = String(err);
+      });
+  });
+
+  $('test-prompt-input').addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      $('test-prompt-send').click();
+    }
   });
 
   // ---- Display tab ----

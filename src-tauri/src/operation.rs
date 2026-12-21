@@ -383,6 +383,43 @@ impl OperationController {
         }
     }
 
+    /// Starts a typed **Test prompt** operation from Settings > Models (Phase 2H).
+    /// Does NOT require Meeting mode ON and does NOT overwrite `last_input`.
+    /// Cancel (`Ctrl+Alt+X`), Panic (`Ctrl+Alt+Z`), and the 90 s watchdog all stop it cleanly.
+    pub fn start_test_prompt(self: &Arc<Self>) -> Result<OpHandle, TallyError> {
+        let started = {
+            let _guard = self.runtime.enter();
+            Instant::now()
+        };
+        let (res, payload) = {
+            let mut s = lock(&self.state);
+            if s.current_op.is_some() {
+                s.message = Some(TallyError::Busy.user_message());
+                (Err(TallyError::Busy), s.status_payload())
+            } else {
+                // input_id = 0 marks this as an ad-hoc test prompt that leaves `last_input` untouched.
+                let (handle, wd) = s.allocate_op(OpKind::Listen, 0, started);
+                s.op_state = OpState::Streaming;
+                s.overlay_visible = true;
+                (Ok((handle, wd)), s.status_payload())
+            }
+        };
+        self.sink.set_overlay_visible(true);
+        self.sink.emit_status(payload);
+        match res {
+            Ok((h, wd)) => {
+                tracing::info!(
+                    op_id = h.op_id,
+                    action = "send_test_prompt",
+                    "test prompt started"
+                );
+                self.spawn_watchdog(h.clone(), wd);
+                Ok(h)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     /// Starts a new See operation. Rejects with `Busy` if another operation is running.
     pub fn start_see(self: &Arc<Self>, screenshot_bytes: Vec<u8>) -> Result<OpHandle, TallyError> {
         let started = {
@@ -746,4 +783,44 @@ fn drop_stale(handle: &OpHandle) {
         epoch = handle.epoch,
         "dropped stale result"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::status::RecordingSink;
+
+    #[tokio::test(start_paused = true)]
+    async fn test_prompt_keeps_last_input_and_stops_on_cancel_or_panic() {
+        let sink = RecordingSink::arc();
+        let ctrl = Arc::new(OperationController::new(
+            sink,
+            tokio::runtime::Handle::current(),
+        ));
+        ctrl.set_meeting_state(MeetingState::Buffering, 5, 0.2);
+        let h_listen = ctrl.start_listen(vec![1, 2, 3]).unwrap();
+        let saved_input_id = h_listen.input_id;
+        ctrl.cancel();
+
+        // Works even when Meeting mode is OFF and must NOT replace last_input.
+        ctrl.set_meeting_state(MeetingState::Off, 0, 0.0);
+        let h_test = ctrl.start_test_prompt().unwrap();
+        assert_eq!(h_test.input_id, 0);
+        assert_eq!(ctrl.last_input().map(|i| i.input_id), Some(saved_input_id));
+        assert!(ctrl.try_append_answer_delta(&h_test, "secret test chunk".to_string()));
+        assert_eq!(ctrl.displayed_answer(), "secret test chunk");
+
+        // Cancel stops it cleanly.
+        ctrl.cancel();
+        assert!(h_test.token.is_cancelled());
+        assert_eq!(ctrl.status().op, OpState::Idle);
+
+        // Panic stops it and clears the overlay immediately.
+        let h_test2 = ctrl.start_test_prompt().unwrap();
+        assert!(ctrl.try_append_answer_delta(&h_test2, "wiped on panic".to_string()));
+        ctrl.panic();
+        assert!(h_test2.token.is_cancelled());
+        assert_eq!(ctrl.displayed_answer(), "");
+        assert!(!ctrl.overlay_visible());
+    }
 }

@@ -56,6 +56,18 @@
         <div id="models-warnings" class="models-warnings" hidden></div>
         <div id="models-notes" class="models-notes" hidden></div>
         <div id="models-list"></div>
+        <div class="model-task-card">
+          <div class="model-task-head">
+            <span class="model-task-title">Test prompt
+              <span class="info" data-tip="Sends a typed prompt through your real Groq/Gemini keys and streams the answer into the overlay card. Never logged and does not replace your last Listen/See input. Press Ctrl+Alt+X to Cancel or Ctrl+Alt+Z for Panic.">i</span>
+            </span>
+          </div>
+          <div class="key-slot-row">
+            <input id="test-prompt-input" type="text" placeholder="Type a short question to stream to the overlay…" />
+            <button id="test-prompt-send" type="button" class="secondary">Send to overlay</button>
+          </div>
+          <p id="test-prompt-msg" class="slot-msg" hidden></p>
+        </div>
         <p id="models-msg" class="msg ok" hidden></p>
       </section>
 
