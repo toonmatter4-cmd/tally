@@ -95,7 +95,19 @@
 
     var answerEl = $('answer');
     answerEl.hidden = !state.answer;
-    answerEl.textContent = state.answer;
+    answerEl.innerHTML = '';
+    if (state.answer) {
+      state.answer
+        .split(/\r?\n/)
+        .map(function (line) { return line.trim(); })
+        .filter(function (line) { return line.length > 0; })
+        .forEach(function (line) {
+          var p = document.createElement('p');
+          p.className = 'answer-line';
+          p.textContent = line;
+          answerEl.appendChild(p);
+        });
+    }
 
     var tagsEl = $('tags');
     var tagParts = state.tags.concat(state.sources);

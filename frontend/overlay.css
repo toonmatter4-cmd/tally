@@ -140,8 +140,16 @@ body {
 
 #answer {
   margin-top: 8px;
-  white-space: pre-wrap;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  line-height: 1.45;
   word-break: break-word;
+}
+
+.answer-line {
+  margin: 0;
+  white-space: pre-wrap;
 }
 
 #tags {
