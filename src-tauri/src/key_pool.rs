@@ -52,6 +52,8 @@ pub struct KeyPool {
     slots: BTreeMap<u8, SlotConfig>,
     /// Slot-level invalidation (401/403).
     invalid_slots: BTreeMap<u8, bool>,
+    /// Slots whose key passed `Test` (models list) for the current key/provider/base URL.
+    tested_ok_slots: BTreeMap<u8, bool>,
     /// Per `(slot, model)` cooldowns (429 / 5xx / timeout).
     cooldowns: BTreeMap<(u8, String), Instant>,
 }
@@ -67,12 +69,13 @@ impl KeyPool {
         Self {
             slots: BTreeMap::new(),
             invalid_slots: BTreeMap::new(),
+            tested_ok_slots: BTreeMap::new(),
             cooldowns: BTreeMap::new(),
         }
     }
 
     /// Inserts or updates a slot. If the key, provider, or base URL changed, resets that slot's
-    /// invalid flag and all cooldowns for it.
+    /// invalid flag, tested flag (back to `untested`), and all cooldowns for it.
     pub fn upsert_slot(&mut self, cfg: SlotConfig) {
         let changed = match self.slots.get(&cfg.slot) {
             Some(old) => {
@@ -86,6 +89,7 @@ impl KeyPool {
         self.slots.insert(slot_num, cfg);
         if changed {
             self.invalid_slots.remove(&slot_num);
+            self.tested_ok_slots.remove(&slot_num);
             self.cooldowns.retain(|(s, _), _| *s != slot_num);
         }
     }
@@ -103,10 +107,18 @@ impl KeyPool {
     }
 
     pub fn mark_invalid(&mut self, slot: u8) {
+        self.tested_ok_slots.remove(&slot);
         self.invalid_slots.insert(slot, true);
     }
 
+    /// Marks a slot as verified after `Test` succeeds.
+    pub fn mark_tested_ok(&mut self, slot: u8) {
+        self.invalid_slots.remove(&slot);
+        self.tested_ok_slots.insert(slot, true);
+    }
+
     /// Simple slot-level health label for the Settings > Keys UI (independent of model).
+    /// Newly saved keys start as `"untested"` until `Test` succeeds.
     pub fn slot_status_label(&self, slot: u8, now: Instant) -> &'static str {
         let has_key = self
             .slots
@@ -125,8 +137,10 @@ impl KeyPool {
             .any(|((s, _), until)| *s == slot && *until > now);
         if cooling {
             "cooling"
-        } else {
+        } else if self.tested_ok_slots.get(&slot).copied().unwrap_or(false) {
             "ok"
+        } else {
+            "untested"
         }
     }
 
@@ -519,6 +533,30 @@ mod tests {
             pool.slot_health(1, "openai/gpt-oss-20b", now),
             SlotHealth::Ok
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn newly_saved_key_is_untested_until_test_succeeds() {
+        let mut pool = KeyPool::new();
+        let now = Instant::now();
+        assert_eq!(pool.slot_status_label(1, now), "empty");
+
+        pool.upsert_slot(slot(1, ProviderId::Groq, "key-one"));
+        assert_eq!(pool.slot_status_label(1, now), "untested");
+
+        pool.mark_tested_ok(1);
+        assert_eq!(pool.slot_status_label(1, now), "ok");
+
+        // Replacing the key resets it back to untested.
+        pool.upsert_slot(slot(1, ProviderId::Groq, "key-two"));
+        assert_eq!(pool.slot_status_label(1, now), "untested");
+
+        pool.mark_invalid(1);
+        assert_eq!(pool.slot_status_label(1, now), "invalid");
+
+        // Removing the key makes it empty again.
+        pool.upsert_slot(slot(1, ProviderId::Groq, ""));
+        assert_eq!(pool.slot_status_label(1, now), "empty");
     }
 
     #[tokio::test(start_paused = true)]

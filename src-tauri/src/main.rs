@@ -32,7 +32,10 @@ use diag::{lock, Shared};
 use hit_test::Rect;
 use hotkeys::{HotkeyAction, HotkeyState};
 use key_pool::{KeyPool, SlotConfig};
-use keystore::{mask_key_tail, scrub_secret, validate_slot, KeyStore, WinCredentialStore};
+use keystore::{
+    mask_key_tail, resolve_slot_key, scrub_secret, validate_slot, KeyStore, SlotHydration,
+    WinCredentialStore, REENTER_KEY_MSG,
+};
 use log::{LogEntry, LogRing, RingLayer};
 use operation::OperationController;
 use overlay::TauriSink;
@@ -80,9 +83,11 @@ struct KeySlotView {
     enabled: bool,
     base_url: Option<String>,
     has_key: bool,
+    key_mismatch: bool,
     key_state: &'static str,
     masked_tail: String,
     health: &'static str,
+    notice: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -124,46 +129,69 @@ fn build_key_slot_views(
     let mut store_err = lock(&keys.store_error).clone();
     let mut views = Vec::with_capacity(metas.len());
     for meta in metas {
-        let (has_key, masked_tail) = match keys.store.get(meta.slot) {
-            Ok(Some(secret)) => (true, mask_key_tail(&secret)),
-            Ok(None) => (false, String::new()),
+        let raw_secret = match keys.store.get(meta.slot) {
+            Ok(opt) => opt,
             Err(e) => {
                 store_err = Some(e.to_string());
-                (false, String::new())
+                None
             }
         };
+        let has_key = raw_secret.as_deref().is_some_and(|s| !s.trim().is_empty());
+        let masked_tail = raw_secret.as_deref().map(mask_key_tail).unwrap_or_default();
+        let (key_mismatch, key_state, health, notice) =
+            match resolve_slot_key(&meta, raw_secret, false) {
+                SlotHydration::Empty => (false, "not set", "empty", None),
+                SlotHydration::NeedsReenter => (
+                    true,
+                    "re-enter key",
+                    "re-enter",
+                    Some(REENTER_KEY_MSG.to_string()),
+                ),
+                SlotHydration::InvalidBaseUrl(msg) => (true, "blocked", "invalid", Some(msg)),
+                SlotHydration::Ready(_) => {
+                    (false, "set", pool.slot_status_label(meta.slot, now), None)
+                }
+            };
         views.push(KeySlotView {
             slot: meta.slot,
             provider: meta.provider,
             enabled: meta.enabled,
             base_url: meta.base_url,
             has_key,
-            key_state: if has_key { "set" } else { "not set" },
+            key_mismatch,
+            key_state,
             masked_tail,
-            health: pool.slot_status_label(meta.slot, now),
+            health,
+            notice,
         });
     }
     (views, store_err)
 }
 
 fn hydrate_slot_in_pool(keys: &KeyRuntimeState, meta: &KeySlotMeta) -> Result<(), String> {
-    let secret = match keys.store.get(meta.slot) {
-        Ok(Some(s)) => {
+    let raw_secret = match keys.store.get(meta.slot) {
+        Ok(opt) => {
             *lock(&keys.store_error) = None;
-            s
+            opt
         }
-        Ok(None) => String::new(),
         Err(e) => {
             let msg = e.to_string();
             *lock(&keys.store_error) = Some(msg.clone());
             return Err(msg);
         }
     };
+    let usable_key = match resolve_slot_key(meta, raw_secret, false) {
+        SlotHydration::Ready(s) => s,
+        SlotHydration::Empty | SlotHydration::NeedsReenter | SlotHydration::InvalidBaseUrl(_) => {
+            // Fail closed: keep saved key in Credential Manager, do NOT load it into KeyPool.
+            String::new()
+        }
+    };
     lock(&keys.pool).upsert_slot(SlotConfig {
         slot: meta.slot,
         provider: meta.provider,
         enabled: meta.enabled,
-        api_key: secret,
+        api_key: usable_key,
         base_url: meta.base_url.clone(),
         model_overrides: BTreeMap::new(),
     });
@@ -319,29 +347,34 @@ fn save_key_slot_meta(
     base_url: Option<String>,
 ) -> Result<Vec<KeySlotView>, String> {
     validate_slot(slot).map_err(|e| e.to_string())?;
-    let cleaned_url = base_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-    let meta = KeySlotMeta {
-        slot,
-        provider,
-        enabled,
-        base_url: cleaned_url,
-    };
-    let saved = {
+    let cleaned_url = settings_store::validate_base_url(base_url.as_deref(), false)?;
+    let (meta, saved) = {
         let mut s = lock(&settings_state.settings);
+        let (bound_provider, bound_url) = s
+            .key_slots
+            .iter()
+            .find(|k| k.slot == slot)
+            .map(|k| (k.key_bound_provider, k.key_bound_base_url.clone()))
+            .unwrap_or((None, None));
+        let meta = KeySlotMeta {
+            slot,
+            provider,
+            enabled,
+            base_url: cleaned_url,
+            key_bound_provider: bound_provider,
+            key_bound_base_url: bound_url,
+        };
         if let Some(existing) = s.key_slots.iter_mut().find(|k| k.slot == slot) {
             *existing = meta.clone();
         } else {
             s.key_slots.push(meta.clone());
         }
         s.sanitize();
-        s.clone()
+        (meta, s.clone())
     };
     settings_store::save_to(&settings_state.path, &saved)?;
-    // Re-hydrate pool: changing provider or base_url resets invalid/cooldown state automatically.
+    // Re-hydrate pool: if provider or base_url changed, the old key stays in Credential Manager
+    // but is unloaded from KeyPool until re-entered.
     let _ = hydrate_slot_in_pool(&keys, &meta);
     tracing::info!(
         action = "save_key_slot_meta",
@@ -364,14 +397,22 @@ fn save_api_key(
     if trimmed.is_empty() {
         return Err("API key cannot be empty.".to_string());
     }
+    let (meta, saved) = {
+        let mut s = lock(&settings_state.settings);
+        let entry = s
+            .key_slots
+            .iter_mut()
+            .find(|k| k.slot == slot)
+            .ok_or_else(|| "Unknown key slot.".to_string())?;
+        let validated_url = settings_store::validate_base_url(entry.base_url.as_deref(), false)?;
+        entry.base_url = validated_url;
+        entry.bind_key();
+        let cloned = entry.clone();
+        (cloned, s.clone())
+    };
     keys.store.set(slot, &trimmed).map_err(|e| e.to_string())?;
+    settings_store::save_to(&settings_state.path, &saved)?;
     *lock(&keys.store_error) = None;
-    let meta = lock(&settings_state.settings)
-        .key_slots
-        .iter()
-        .find(|k| k.slot == slot)
-        .cloned()
-        .ok_or_else(|| "Unknown key slot.".to_string())?;
     lock(&keys.pool).upsert_slot(SlotConfig {
         slot: meta.slot,
         provider: meta.provider,
@@ -398,12 +439,18 @@ fn remove_api_key(
     validate_slot(slot).map_err(|e| e.to_string())?;
     keys.store.delete(slot).map_err(|e| e.to_string())?;
     *lock(&keys.store_error) = None;
-    let meta = lock(&settings_state.settings)
-        .key_slots
-        .iter()
-        .find(|k| k.slot == slot)
-        .cloned()
-        .ok_or_else(|| "Unknown key slot.".to_string())?;
+    let (meta, saved) = {
+        let mut s = lock(&settings_state.settings);
+        let entry = s
+            .key_slots
+            .iter_mut()
+            .find(|k| k.slot == slot)
+            .ok_or_else(|| "Unknown key slot.".to_string())?;
+        entry.clear_key_binding();
+        let cloned = entry.clone();
+        (cloned, s.clone())
+    };
+    let _ = settings_store::save_to(&settings_state.path, &saved);
     lock(&keys.pool).upsert_slot(SlotConfig {
         slot: meta.slot,
         provider: meta.provider,
@@ -429,7 +476,7 @@ fn reset_key_slots_defaults(
 ) -> Result<Vec<KeySlotView>, String> {
     let saved = {
         let mut s = lock(&settings_state.settings);
-        s.key_slots = settings_store::default_key_slots();
+        s.key_slots = settings_store::reset_key_slot_defaults_keeping_bindings(&s.key_slots);
         s.sanitize();
         s.clone()
     };
@@ -460,11 +507,13 @@ async fn test_key_slot(
         .find(|k| k.slot == slot)
         .cloned()
         .ok_or_else(|| "Unknown key slot.".to_string())?;
-    let secret = keys
-        .store
-        .get(slot)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "No key saved in this slot yet.".to_string())?;
+    let raw_secret = keys.store.get(slot).map_err(|e| e.to_string())?;
+    let secret = match resolve_slot_key(&meta, raw_secret, false) {
+        SlotHydration::Ready(s) => s,
+        SlotHydration::Empty => return Err("No key saved in this slot yet.".to_string()),
+        SlotHydration::NeedsReenter => return Err(format!("{REENTER_KEY_MSG}.")),
+        SlotHydration::InvalidBaseUrl(msg) => return Err(msg),
+    };
     let ctx = CallContext {
         api_key: secret.clone(),
         base_url: meta.base_url.clone(),
@@ -479,6 +528,7 @@ async fn test_key_slot(
     let elapsed_ms = start.elapsed().as_millis() as u64;
     let (ok, message) = match res {
         Ok(models) => {
+            lock(&keys.pool).mark_tested_ok(slot);
             let count = models.len();
             tracing::info!(
                 action = "test_key_slot",

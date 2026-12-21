@@ -7,10 +7,44 @@
 //!   and never appear in logs or error messages.
 //! - Only `"set"` / `"not set"` and a masked tail (`••••abcd`) leave Rust.
 
+use crate::settings_store::{validate_base_url, KeySlotMeta};
 use thiserror::Error;
 
 pub const KEYRING_SERVICE: &str = "dev.tally.overlay";
 pub const MAX_SLOTS: u8 = 3;
+pub const REENTER_KEY_MSG: &str = "Re-enter the key for this slot";
+
+/// Result of checking whether a slot's saved key may be loaded into `KeyPool` or sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlotHydration {
+    Empty,
+    Ready(String),
+    NeedsReenter,
+    InvalidBaseUrl(String),
+}
+
+/// Fail-closed check ensuring a saved key is ONLY used when the slot's base URL is valid (HTTPS
+/// in production) AND the slot's `(provider, base_url)` matches the binding saved with that key.
+/// Never deletes the saved key.
+pub fn resolve_slot_key(
+    meta: &KeySlotMeta,
+    secret: Option<String>,
+    allow_http: bool,
+) -> SlotHydration {
+    let Some(secret) = secret
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        return SlotHydration::Empty;
+    };
+    if let Err(msg) = validate_base_url(meta.base_url.as_deref(), allow_http) {
+        return SlotHydration::InvalidBaseUrl(msg);
+    }
+    if !meta.key_matches_binding() {
+        return SlotHydration::NeedsReenter;
+    }
+    SlotHydration::Ready(secret)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum KeyStoreError {
@@ -265,5 +299,83 @@ mod tests {
         // 4) Error scrubbing removes accidental secret echo.
         let err = scrub_secret(&format!("provider rejected {marker}"), marker);
         assert!(!err.contains(marker));
+    }
+
+    #[test]
+    fn resolve_slot_key_blocks_provider_change_url_change_http_and_restart_without_deleting() {
+        use crate::providers::ProviderId;
+        use crate::settings_store::{load_from, reset_key_slot_defaults_keeping_bindings, save_to};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir()
+            .join(format!("tally-bind-restart-{nanos}"))
+            .join("settings.json");
+
+        let store = FakeKeyStore::new();
+        let secret = "gsk_BOUND_TEST_KEY_5512".to_string();
+        store.set(1, &secret).unwrap();
+
+        // Save key bound to Groq default.
+        let mut s = Settings::default();
+        s.key_slots[0].provider = ProviderId::Groq;
+        s.key_slots[0].base_url = None;
+        s.key_slots[0].bind_key();
+        assert_eq!(
+            resolve_slot_key(&s.key_slots[0], store.get(1).unwrap(), false),
+            SlotHydration::Ready(secret.clone())
+        );
+
+        // 1) Save slot changes provider -> NeedsReenter, saved key NOT deleted.
+        s.key_slots[0].provider = ProviderId::Gemini;
+        save_to(&path, &s).unwrap();
+        // Simulated app restart: reload settings from disk.
+        let restarted = load_from(&path);
+        assert_eq!(
+            resolve_slot_key(&restarted.key_slots[0], store.get(1).unwrap(), false),
+            SlotHydration::NeedsReenter
+        );
+        assert_eq!(store.get(1).unwrap().as_deref(), Some(secret.as_str()));
+
+        // 2) Save key bound to Gemini, then Reset defaults (moves slot back to Groq) -> NeedsReenter across restart.
+        let mut sg = Settings::default();
+        sg.key_slots[0].provider = ProviderId::Gemini;
+        sg.key_slots[0].base_url = None;
+        sg.key_slots[0].bind_key();
+        let reset = reset_key_slot_defaults_keeping_bindings(&sg.key_slots);
+        sg.key_slots = reset;
+        save_to(&path, &sg).unwrap();
+        let restarted_reset = load_from(&path);
+        assert_eq!(restarted_reset.key_slots[0].provider, ProviderId::Groq);
+        assert_eq!(
+            resolve_slot_key(&restarted_reset.key_slots[0], store.get(1).unwrap(), false),
+            SlotHydration::NeedsReenter
+        );
+        assert_eq!(store.get(1).unwrap().as_deref(), Some(secret.as_str()));
+
+        // 3) Changing base_url blocks old key, and HTTP URL is rejected in production mode.
+        let mut su = Settings::default();
+        su.key_slots[0].bind_key();
+        su.key_slots[0].base_url = Some("https://other.example.com".to_string());
+        assert_eq!(
+            resolve_slot_key(&su.key_slots[0], store.get(1).unwrap(), false),
+            SlotHydration::NeedsReenter
+        );
+        su.key_slots[0].base_url = Some("http://other.example.com".to_string());
+        assert!(matches!(
+            resolve_slot_key(&su.key_slots[0], store.get(1).unwrap(), false),
+            SlotHydration::InvalidBaseUrl(_)
+        ));
+        // HTTP allowed ONLY when allow_http=true (tests) and binding matches.
+        su.key_slots[0].bind_key();
+        assert_eq!(
+            resolve_slot_key(&su.key_slots[0], store.get(1).unwrap(), true),
+            SlotHydration::Ready(secret)
+        );
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

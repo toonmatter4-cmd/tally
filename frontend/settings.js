@@ -162,8 +162,12 @@
       title.textContent = 'Slot ' + s.slot;
 
       var stateBadge = document.createElement('span');
-      stateBadge.className = 'badge' + (s.hasKey ? ' set' : '');
-      stateBadge.textContent = s.hasKey ? 'set · ' + s.maskedTail : 'not set';
+      stateBadge.className = 'badge' + (s.hasKey && !s.keyMismatch ? ' set' : s.keyMismatch ? ' re-enter' : '');
+      stateBadge.textContent = s.keyMismatch
+        ? s.keyState
+        : s.hasKey
+          ? 'set · ' + s.maskedTail
+          : 'not set';
       title.appendChild(stateBadge);
 
       var healthBadge = document.createElement('span');
@@ -235,7 +239,7 @@
       testBtn.type = 'button';
       testBtn.className = 'secondary';
       testBtn.textContent = 'Test';
-      testBtn.disabled = !s.hasKey;
+      testBtn.disabled = !s.hasKey || Boolean(s.keyMismatch);
 
       var removeBtn = document.createElement('button');
       removeBtn.type = 'button';
@@ -252,9 +256,12 @@
 
       var slotMsg = document.createElement('p');
       var savedMsg = lastSlotMsgs[s.slot];
-      slotMsg.className = 'slot-msg' + (savedMsg ? (savedMsg.ok ? ' ok' : ' err') : '');
-      slotMsg.hidden = !savedMsg;
-      slotMsg.textContent = savedMsg ? savedMsg.text : '';
+      var activeMsg = s.notice
+        ? { text: s.notice, ok: false }
+        : savedMsg;
+      slotMsg.className = 'slot-msg' + (activeMsg ? (activeMsg.ok ? ' ok' : ' err') : '');
+      slotMsg.hidden = !activeMsg;
+      slotMsg.textContent = activeMsg ? activeMsg.text : '';
       card.appendChild(slotMsg);
 
       function setSlotMsg(text, ok) {
@@ -276,9 +283,15 @@
           baseUrl: urlInput.value.trim() || null,
         })
           .then(function (updated) {
-            lastSlotMsgs[s.slot] = { text: 'Slot settings saved.', ok: true };
+            var match = (updated || []).find(function (x) { return x.slot === s.slot; });
+            if (match && match.notice) {
+              lastSlotMsgs[s.slot] = { text: match.notice, ok: false };
+              showMsg('keys-msg', 'Slot ' + s.slot + ': ' + match.notice, false);
+            } else {
+              lastSlotMsgs[s.slot] = { text: 'Slot settings saved.', ok: true };
+              showMsg('keys-msg', 'Slot ' + s.slot + ' settings saved.', true);
+            }
             renderKeySlots(updated, null);
-            showMsg('keys-msg', 'Slot ' + s.slot + ' settings saved.', true);
           })
           .catch(function (err) {
             setSlotMsg(String(err), false);
@@ -298,9 +311,9 @@
         }
         invoke('save_api_key', { slot: s.slot, apiKey: val })
           .then(function (updated) {
-            lastSlotMsgs[s.slot] = { text: 'Saved to Windows Credential Manager.', ok: true };
+            lastSlotMsgs[s.slot] = { text: 'Saved to Windows Credential Manager (untested — click Test to verify).', ok: true };
             renderKeySlots(updated, null);
-            showMsg('keys-msg', 'Slot ' + s.slot + ' key saved to Windows Credential Manager.', true);
+            showMsg('keys-msg', 'Slot ' + s.slot + ' key saved (untested). Click Test to verify.', true);
           })
           .catch(function (err) {
             setSlotMsg(String(err), false);
@@ -329,7 +342,7 @@
             showMsg('keys-msg', 'Slot ' + s.slot + ': ' + res.message, res.ok);
           })
           .catch(function (err) {
-            testBtn.disabled = !s.hasKey;
+            testBtn.disabled = !s.hasKey || Boolean(s.keyMismatch);
             setSlotMsg(String(err), false);
           });
       });
@@ -342,8 +355,15 @@
   $('reset-key-slots').addEventListener('click', function () {
     invoke('reset_key_slots_defaults')
       .then(function (updated) {
+        var anyMismatch = (updated || []).some(function (x) { return Boolean(x.keyMismatch); });
         renderKeySlots(updated, null);
-        showMsg('keys-msg', 'Slot settings reset to defaults. Saved keys were kept.', true);
+        showMsg(
+          'keys-msg',
+          anyMismatch
+            ? 'Slot settings reset to defaults. Saved keys were kept — re-enter the key for any slot marked "re-enter".'
+            : 'Slot settings reset to defaults. Saved keys were kept.',
+          !anyMismatch
+        );
       })
       .catch(function (err) {
         showMsg('keys-msg', String(err), false);

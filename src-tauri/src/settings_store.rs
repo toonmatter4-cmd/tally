@@ -65,8 +65,50 @@ impl AudioSettings {
     }
 }
 
+/// Normalizes an optional custom base URL by trimming whitespace and trailing slashes.
+/// Returns `None` when unset or blank.
+pub fn normalize_base_url(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .map(|s| s.trim_end_matches('/'))
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+/// Validates an optional custom base URL. Production calls MUST pass `allow_http = false`
+/// so API keys can never be sent over plaintext HTTP. Tests may pass `allow_http = true`
+/// for local `127.0.0.1` fake servers.
+pub fn validate_base_url(raw: Option<&str>, allow_http: bool) -> Result<Option<String>, String> {
+    let Some(url) = normalize_base_url(raw) else {
+        return Ok(None);
+    };
+    if url.chars().any(char::is_whitespace) || url.contains('?') || url.contains('#') {
+        return Err("Custom base URL must not contain spaces, query strings, or '#'.".to_string());
+    }
+    let lower = url.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if allow_http {
+        if let Some(r) = lower.strip_prefix("http://") {
+            r
+        } else {
+            return Err("Custom base URL must start with https:// or http://.".to_string());
+        }
+    } else {
+        return Err("Custom base URL must start with https:// (http is not allowed).".to_string());
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    if host.is_empty() {
+        return Err("Custom base URL is missing a host name.".to_string());
+    }
+    Ok(Some(url))
+}
+
 /// Non-secret metadata for one API key slot. The secret key itself lives ONLY in Windows
 /// Credential Manager (`keystore.rs`) and NEVER in `settings.json`.
+///
+/// `key_bound_provider` and `key_bound_base_url` record the exact destination the saved key was
+/// entered for. If either `provider` or `base_url` changes, the saved key is NOT deleted, is NOT
+/// loaded into `KeyPool`, and is NOT sent until the user re-enters it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct KeySlotMeta {
@@ -74,6 +116,8 @@ pub struct KeySlotMeta {
     pub provider: ProviderId,
     pub enabled: bool,
     pub base_url: Option<String>,
+    pub key_bound_provider: Option<ProviderId>,
+    pub key_bound_base_url: Option<String>,
 }
 
 impl Default for KeySlotMeta {
@@ -83,7 +127,34 @@ impl Default for KeySlotMeta {
             provider: ProviderId::Groq,
             enabled: true,
             base_url: None,
+            key_bound_provider: None,
+            key_bound_base_url: None,
         }
+    }
+}
+
+impl KeySlotMeta {
+    /// True only when a saved key's recorded `(provider, base_url)` exactly matches this slot's
+    /// current `(provider, base_url)`. Missing binding fails closed (`false`).
+    pub fn key_matches_binding(&self) -> bool {
+        let Some(bound_provider) = self.key_bound_provider else {
+            return false;
+        };
+        bound_provider == self.provider
+            && normalize_base_url(self.key_bound_base_url.as_deref())
+                == normalize_base_url(self.base_url.as_deref())
+    }
+
+    /// Binds the slot's saved key to its current `(provider, base_url)`.
+    pub fn bind_key(&mut self) {
+        self.key_bound_provider = Some(self.provider);
+        self.key_bound_base_url = normalize_base_url(self.base_url.as_deref());
+    }
+
+    /// Clears the saved-key binding (called only when the user removes the key).
+    pub fn clear_key_binding(&mut self) {
+        self.key_bound_provider = None;
+        self.key_bound_base_url = None;
     }
 }
 
@@ -94,20 +165,40 @@ pub fn default_key_slots() -> Vec<KeySlotMeta> {
             provider: ProviderId::Groq,
             enabled: true,
             base_url: None,
+            key_bound_provider: None,
+            key_bound_base_url: None,
         },
         KeySlotMeta {
             slot: 2,
             provider: ProviderId::Groq,
             enabled: true,
             base_url: None,
+            key_bound_provider: None,
+            key_bound_base_url: None,
         },
         KeySlotMeta {
             slot: 3,
             provider: ProviderId::Gemini,
             enabled: true,
             base_url: None,
+            key_bound_provider: None,
+            key_bound_base_url: None,
         },
     ]
+}
+
+/// Resets slot provider, enabled flag, and base URL to defaults while preserving each slot's
+/// saved-key binding (`key_bound_provider`, `key_bound_base_url`) so an old key is never sent
+/// to a different provider or host after Reset defaults.
+pub fn reset_key_slot_defaults_keeping_bindings(existing: &[KeySlotMeta]) -> Vec<KeySlotMeta> {
+    let mut out = default_key_slots();
+    for slot in &mut out {
+        if let Some(old) = existing.iter().find(|k| k.slot == slot.slot) {
+            slot.key_bound_provider = old.key_bound_provider;
+            slot.key_bound_base_url = normalize_base_url(old.key_bound_base_url.as_deref());
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,17 +246,13 @@ impl Settings {
         let mut normalized = Vec::with_capacity(3);
         for def in defaults {
             if let Some(existing) = self.key_slots.iter().find(|s| s.slot == def.slot) {
-                let base_url = existing
-                    .base_url
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string);
                 normalized.push(KeySlotMeta {
                     slot: def.slot,
                     provider: existing.provider,
                     enabled: existing.enabled,
-                    base_url,
+                    base_url: normalize_base_url(existing.base_url.as_deref()),
+                    key_bound_provider: existing.key_bound_provider,
+                    key_bound_base_url: normalize_base_url(existing.key_bound_base_url.as_deref()),
                 });
             } else {
                 normalized.push(def);
@@ -336,6 +423,62 @@ mod tests {
         assert_eq!(loaded.key_slots[2].provider, ProviderId::Gemini);
         let serialized = serde_json::to_string(&loaded).unwrap();
         assert!(!serialized.contains("apiKey"));
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn validate_base_url_requires_https_unless_test_flag_enabled() {
+        assert_eq!(validate_base_url(None, false), Ok(None));
+        assert_eq!(validate_base_url(Some("   "), false), Ok(None));
+        assert_eq!(
+            validate_base_url(Some("https://api.example.com/"), false),
+            Ok(Some("https://api.example.com".to_string()))
+        );
+        assert!(validate_base_url(Some("http://api.example.com"), false).is_err());
+        assert!(validate_base_url(Some("HTTP://127.0.0.1:8080"), false).is_err());
+        assert!(validate_base_url(Some("https://"), false).is_err());
+        assert!(validate_base_url(Some("https://example.com?key=1"), false).is_err());
+        assert!(validate_base_url(Some("https://example.com/a b"), false).is_err());
+        assert_eq!(
+            validate_base_url(Some("http://127.0.0.1:8080/"), true),
+            Ok(Some("http://127.0.0.1:8080".to_string()))
+        );
+    }
+
+    #[test]
+    fn key_binding_detects_provider_and_url_changes_across_save_reset_and_restart() {
+        let path = temp_path("binding.json");
+        let mut s = Settings::default();
+        s.key_slots[0].provider = ProviderId::Groq;
+        s.key_slots[0].base_url = Some("https://proxy-a.example.com/".to_string());
+        s.key_slots[0].bind_key();
+        assert!(s.key_slots[0].key_matches_binding());
+
+        // Save slot changes provider -> mismatch.
+        s.key_slots[0].provider = ProviderId::Gemini;
+        assert!(!s.key_slots[0].key_matches_binding());
+        save_to(&path, &s).unwrap();
+        let reloaded = load_from(&path);
+        assert!(!reloaded.key_slots[0].key_matches_binding());
+        assert_eq!(
+            reloaded.key_slots[0].key_bound_provider,
+            Some(ProviderId::Groq)
+        );
+
+        // Reset defaults changes base_url back to None while binding is still proxy-a -> mismatch.
+        let reset = reset_key_slot_defaults_keeping_bindings(&reloaded.key_slots);
+        assert_eq!(reset[0].provider, ProviderId::Groq);
+        assert_eq!(reset[0].base_url, None);
+        assert!(!reset[0].key_matches_binding());
+
+        // Save slot changes only base_url -> mismatch persists after restart.
+        let mut s2 = Settings::default();
+        s2.key_slots[0].bind_key();
+        s2.key_slots[0].base_url = Some("https://proxy-b.example.com".to_string());
+        save_to(&path, &s2).unwrap();
+        let reloaded2 = load_from(&path);
+        assert!(!reloaded2.key_slots[0].key_matches_binding());
+
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }
