@@ -500,6 +500,11 @@ pub async fn run_first_run_probes_if_needed(
     );
 }
 
+/// Timeout used ONLY by the manual **Test** button in Settings > Models so slower cold
+/// provider responses (e.g. Gemini) do not falsely time out. Real answer timeouts and the
+/// 90 s operation deadline stay unchanged.
+pub const MANUAL_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub struct ProbeRequest<'a> {
     pub provider: ProviderId,
     pub model_id: &'a str,
@@ -527,7 +532,7 @@ pub async fn probe_single_model_inner(
             "Web search probes arrive in Phase 5. browser_search stays Unknown.".to_string(),
         );
     }
-    let Some((_slot, ctx)) = find_usable_slot(settings_state, store.as_ref(), provider) else {
+    let Some((_slot, mut ctx)) = find_usable_slot(settings_state, store.as_ref(), provider) else {
         return (
             false,
             format!(
@@ -536,7 +541,9 @@ pub async fn probe_single_model_inner(
             ),
         );
     };
+    ctx.timeout = MANUAL_PROBE_TIMEOUT;
 
+    let total_start = Instant::now();
     let now = now_millis();
     let mut reg = lock(&models_state.registry).clone();
     let mut msgs = Vec::new();
@@ -544,7 +551,9 @@ pub async fn probe_single_model_inner(
 
     match task {
         TaskKind::Chat => {
+            let t0 = Instant::now();
             let r = probe_chat(groq, gemini, provider, model, &ctx).await;
+            let secs = t0.elapsed().as_secs_f64();
             record_step(
                 &mut reg,
                 provider,
@@ -554,10 +563,13 @@ pub async fn probe_single_model_inner(
                 &ctx.api_key,
                 now,
                 "chat",
+                secs,
                 &mut msgs,
                 &mut all_ok,
             );
+            let t1 = Instant::now();
             let rs = probe_streaming_chat(groq, gemini, provider, model, &ctx).await;
+            let secs1 = t1.elapsed().as_secs_f64();
             record_step(
                 &mut reg,
                 provider,
@@ -567,12 +579,15 @@ pub async fn probe_single_model_inner(
                 &ctx.api_key,
                 now,
                 "stream",
+                secs1,
                 &mut msgs,
                 &mut all_ok,
             );
         }
         TaskKind::Vision => {
+            let t0 = Instant::now();
             let rc = probe_chat(groq, gemini, provider, model, &ctx).await;
+            let secs0 = t0.elapsed().as_secs_f64();
             record_step(
                 &mut reg,
                 provider,
@@ -582,10 +597,13 @@ pub async fn probe_single_model_inner(
                 &ctx.api_key,
                 now,
                 "chat",
+                secs0,
                 &mut msgs,
                 &mut all_ok,
             );
+            let t1 = Instant::now();
             let rv = probe_vision(groq, gemini, provider, model, &ctx).await;
+            let secs1 = t1.elapsed().as_secs_f64();
             record_step(
                 &mut reg,
                 provider,
@@ -595,10 +613,13 @@ pub async fn probe_single_model_inner(
                 &ctx.api_key,
                 now,
                 "vision",
+                secs1,
                 &mut msgs,
                 &mut all_ok,
             );
+            let t2 = Instant::now();
             let rs = probe_streaming_chat(groq, gemini, provider, model, &ctx).await;
+            let secs2 = t2.elapsed().as_secs_f64();
             record_step(
                 &mut reg,
                 provider,
@@ -608,6 +629,7 @@ pub async fn probe_single_model_inner(
                 &ctx.api_key,
                 now,
                 "stream",
+                secs2,
                 &mut msgs,
                 &mut all_ok,
             );
@@ -616,7 +638,9 @@ pub async fn probe_single_model_inner(
             if provider != ProviderId::Groq {
                 return (false, "Speech-to-text is Groq-only in v1.".to_string());
             }
+            let t0 = Instant::now();
             let r = probe_stt(groq, model, &ctx).await;
+            let secs = t0.elapsed().as_secs_f64();
             record_step(
                 &mut reg,
                 provider,
@@ -626,6 +650,7 @@ pub async fn probe_single_model_inner(
                 &ctx.api_key,
                 now,
                 "stt",
+                secs,
                 &mut msgs,
                 &mut all_ok,
             );
@@ -633,15 +658,20 @@ pub async fn probe_single_model_inner(
         TaskKind::WebSearch => {}
     }
 
+    let total_secs = total_start.elapsed().as_secs_f64();
     let _ = reg.save_to(&models_state.cache_path);
     *lock(&models_state.registry) = reg;
     tracing::info!(
         action = "probe_model",
         provider = provider.display_name(),
         count = msgs.len(),
+        latency_ms = total_start.elapsed().as_millis() as u64,
         "completed model capability probe"
     );
-    (all_ok, format!("{model}: {}", msgs.join(" · ")))
+    (
+        all_ok,
+        format!("{model}: {} · total {total_secs:.1}s", msgs.join(" · ")),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -654,22 +684,23 @@ fn record_step<T>(
     api_key: &str,
     now_ms: u64,
     label: &str,
+    elapsed_secs: f64,
     msgs: &mut Vec<String>,
     all_ok: &mut bool,
 ) {
     match reg.record_probe(provider, model, cap, res.map(|_| ()), now_ms) {
-        Ok(TriState::Yes) => msgs.push(format!("{label}=yes")),
+        Ok(TriState::Yes) => msgs.push(format!("{label}=yes ({elapsed_secs:.1}s)")),
         Ok(TriState::No) => {
             *all_ok = false;
             let detail = res
                 .err()
                 .map(|e| format!(" ({})", e.probe_detail(api_key)))
                 .unwrap_or_default();
-            msgs.push(format!("{label}=no{detail}"));
+            msgs.push(format!("{label}=no{detail} ({elapsed_secs:.1}s)"));
         }
         Ok(TriState::Unknown) => {
             *all_ok = false;
-            msgs.push(format!("{label}=unknown"));
+            msgs.push(format!("{label}=unknown ({elapsed_secs:.1}s)"));
         }
         Err(reason) => {
             *all_ok = false;
@@ -677,7 +708,7 @@ fn record_step<T>(
                 .err()
                 .map(|e| format!(" ({})", e.probe_detail(api_key)))
                 .unwrap_or_default();
-            msgs.push(format!("{label}: {reason}{detail}"));
+            msgs.push(format!("{label}: {reason}{detail} ({elapsed_secs:.1}s)"));
         }
     }
 }
