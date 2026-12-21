@@ -32,6 +32,9 @@
       Array.prototype.forEach.call(document.querySelectorAll('.panel'), function (p) {
         p.hidden = p.id !== 'tab-' + target;
       });
+      if (target === 'models') {
+        fetchModelsState();
+      }
     });
   });
 
@@ -370,6 +373,227 @@
       });
   });
 
+  // ---- Models tab ----
+  var currentModelsState = null;
+
+  function makeCapBadge(label, state) {
+    var b = document.createElement('span');
+    b.className = 'cap-badge ' + state;
+    b.textContent = label + ':' + (state === 'yes' ? '✓' : state === 'no' ? '✗' : '?');
+    return b;
+  }
+
+  function renderCapBadges(item) {
+    var wrap = document.createElement('span');
+    wrap.className = 'cap-badges';
+    if (item.isPreview) {
+      var prev = document.createElement('span');
+      prev.className = 'cap-badge preview';
+      prev.textContent = 'Preview';
+      wrap.appendChild(prev);
+    }
+    wrap.appendChild(makeCapBadge('chat', item.chat));
+    wrap.appendChild(makeCapBadge('vision', item.vision));
+    wrap.appendChild(makeCapBadge('stt', item.stt));
+    wrap.appendChild(makeCapBadge('stream', item.stream));
+    wrap.appendChild(makeCapBadge('web', item.web));
+    return wrap;
+  }
+
+  function saveSelectedForTask(taskId, value) {
+    if (!currentModelsState || !currentModelsState.selected) return;
+    var next = Object.assign({}, currentModelsState.selected);
+    var cleaned = value && value.trim() ? value.trim() : null;
+    if (taskId === 'chat_groq' && cleaned) next.chatGroq = cleaned;
+    else if (taskId === 'vision_groq') next.visionGroq = cleaned;
+    else if (taskId === 'stt_groq' && cleaned) next.sttGroq = cleaned;
+    else if (taskId === 'web_groq' && cleaned) next.webGroq = cleaned;
+    else if (taskId === 'gemini_fallback') next.geminiFallback = cleaned;
+    invoke('save_model_selection', { models: next })
+      .then(function (state) {
+        renderModels(state);
+        showMsg('models-msg', 'Model selection saved.', true);
+      })
+      .catch(function (err) {
+        showMsg('models-msg', String(err), false);
+      });
+  }
+
+  function renderModels(state) {
+    currentModelsState = state;
+    var warnBox = $('models-warnings');
+    if (state.warnings && state.warnings.length) {
+      warnBox.hidden = false;
+      warnBox.textContent = state.warnings.join('\n');
+    } else {
+      warnBox.hidden = true;
+      warnBox.textContent = '';
+    }
+
+    var noteBox = $('models-notes');
+    if (state.notes && state.notes.length) {
+      noteBox.hidden = false;
+      noteBox.textContent = state.notes.join('\n');
+    } else {
+      noteBox.hidden = true;
+      noteBox.textContent = '';
+    }
+
+    var list = $('models-list');
+    list.innerHTML = '';
+    (state.tasks || []).forEach(function (t) {
+      var card = document.createElement('div');
+      card.className = 'model-task-card';
+
+      var head = document.createElement('div');
+      head.className = 'model-task-head';
+      var title = document.createElement('span');
+      title.className = 'model-task-title';
+      title.textContent = t.label + ' ';
+      title.appendChild(makeInfoTip(t.tip));
+      var prov = document.createElement('span');
+      prov.className = 'badge';
+      prov.textContent = t.provider === 'groq' ? 'Groq' : 'Gemini';
+      head.appendChild(title);
+      head.appendChild(prov);
+      card.appendChild(head);
+
+      if (t.note) {
+        var note = document.createElement('p');
+        note.className = 'note';
+        note.style.marginBottom = '6px';
+        note.textContent = t.note;
+        card.appendChild(note);
+      }
+
+      var sel = document.createElement('select');
+      if (t.optional) {
+        var noneOpt = document.createElement('option');
+        noneOpt.value = '';
+        noneOpt.textContent = 'None (not set yet)';
+        if (!t.selected) noneOpt.selected = true;
+        sel.appendChild(noneOpt);
+      }
+      var hasSelectedInEligible = false;
+      (t.eligible || []).forEach(function (m) {
+        var opt = document.createElement('option');
+        opt.value = m.id;
+        opt.textContent = m.id + (m.isPreview ? ' (Preview)' : '');
+        if (t.selected === m.id) {
+          opt.selected = true;
+          hasSelectedInEligible = true;
+        }
+        sel.appendChild(opt);
+      });
+      if (t.selected && !hasSelectedInEligible) {
+        var curOpt = document.createElement('option');
+        curOpt.value = t.selected;
+        curOpt.textContent = t.selected + (t.taskKind === 'web_search' ? ' (web probe in Phase 5)' : ' (current — untested or unavailable)');
+        curOpt.selected = true;
+        sel.appendChild(curOpt);
+      }
+      sel.addEventListener('change', function () {
+        saveSelectedForTask(t.taskId, sel.value);
+      });
+      card.appendChild(sel);
+
+      if (t.eligible && t.eligible.length) {
+        var curItem = t.eligible.find(function (m) { return m.id === t.selected; });
+        if (curItem) {
+          var badgeLine = document.createElement('div');
+          badgeLine.style.marginTop = '6px';
+          badgeLine.appendChild(renderCapBadges(curItem));
+          card.appendChild(badgeLine);
+        }
+      }
+
+      if (t.untested && t.untested.length) {
+        var details = document.createElement('details');
+        details.className = 'untested-details';
+        if (t.taskId === 'vision_groq' || t.taskId === 'gemini_fallback') {
+          details.open = true;
+        }
+        var summary = document.createElement('summary');
+        summary.textContent = 'Untested models (' + t.untested.length + ')';
+        details.appendChild(summary);
+
+        t.untested.forEach(function (m) {
+          var row = document.createElement('div');
+          row.className = 'untested-row';
+
+          var left = document.createElement('div');
+          left.className = 'untested-id';
+          var idSpan = document.createElement('span');
+          idSpan.textContent = m.id;
+          left.appendChild(idSpan);
+          left.appendChild(renderCapBadges(m));
+
+          var testBtn = document.createElement('button');
+          testBtn.type = 'button';
+          testBtn.className = 'secondary';
+          testBtn.textContent = 'Test';
+          var hasKey = t.provider === 'groq' ? state.hasGroqKey : state.hasGeminiKey;
+          testBtn.disabled = !hasKey || t.taskKind === 'web_search';
+          testBtn.addEventListener('click', function () {
+            testBtn.disabled = true;
+            showMsg('models-msg', 'Testing ' + m.id + '…', true);
+            invoke('probe_model', {
+              provider: t.provider,
+              modelId: m.id,
+              task: t.taskKind,
+            })
+              .then(function (res) {
+                renderModels(res.state);
+                showMsg('models-msg', res.message, res.ok);
+              })
+              .catch(function (err) {
+                testBtn.disabled = false;
+                showMsg('models-msg', String(err), false);
+              });
+          });
+
+          row.appendChild(left);
+          row.appendChild(testBtn);
+          details.appendChild(row);
+        });
+        card.appendChild(details);
+      }
+
+      list.appendChild(card);
+    });
+    window.TallyTooltips.initTooltips(document);
+  }
+
+  function fetchModelsState() {
+    invoke('get_models_state')
+      .then(renderModels)
+      .catch(function (err) { showMsg('models-msg', String(err), false); });
+  }
+
+  $('refresh-models').addEventListener('click', function () {
+    $('refresh-models').disabled = true;
+    showMsg('models-msg', 'Refreshing live models lists…', true);
+    invoke('refresh_live_models')
+      .then(function (state) {
+        $('refresh-models').disabled = false;
+        renderModels(state);
+        showMsg('models-msg', 'Live models refreshed.', true);
+      })
+      .catch(function (err) {
+        $('refresh-models').disabled = false;
+        showMsg('models-msg', String(err), false);
+      });
+  });
+
+  $('reset-models').addEventListener('click', function () {
+    invoke('reset_model_settings')
+      .then(function (state) {
+        renderModels(state);
+        showMsg('models-msg', 'Model selections reset to defaults (Vision and Gemini stay unset until approved).', true);
+      })
+      .catch(function (err) { showMsg('models-msg', String(err), false); });
+  });
+
   // ---- Display tab ----
   function syncDisplayControls(display) {
     $('font-size').value = display.fontSizePx;
@@ -550,6 +774,7 @@
         $('about-limitation').textContent = resp.limitation;
         $('logs-limitation').textContent = resp.limitation;
         window.TallyTooltips.initTooltips(document);
+        fetchModelsState();
         fetchLogs();
       })
       .catch(function (err) {

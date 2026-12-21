@@ -2,8 +2,8 @@
 //! fallback to defaults. API keys never live here (Phase 2 uses Windows Credential Manager).
 
 use crate::defaults::{
-    DEFAULT_BUFFER_SECS, DEFAULT_FONT_SIZE_PX, DEFAULT_OPACITY_PERCENT, MAX_BUFFER_SECS,
-    MIN_BUFFER_SECS,
+    DEFAULT_BUFFER_SECS, DEFAULT_FONT_SIZE_PX, DEFAULT_GROQ_CHAT_MODEL, DEFAULT_GROQ_STT_MODEL,
+    DEFAULT_GROQ_WEB_MODEL, DEFAULT_OPACITY_PERCENT, MAX_BUFFER_SECS, MIN_BUFFER_SECS,
 };
 use crate::hotkeys::{default_bindings, HotkeyAction};
 use crate::providers::ProviderId;
@@ -201,6 +201,65 @@ pub fn reset_key_slot_defaults_keeping_bindings(existing: &[KeySlotMeta]) -> Vec
     out
 }
 
+/// Per-task model selections persisted in `settings.json`.
+/// `vision_groq` and `gemini_fallback` intentionally start as `None` until live list + probes +
+/// explicit user approval.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ModelSettings {
+    pub chat_groq: String,
+    pub vision_groq: Option<String>,
+    pub stt_groq: String,
+    pub web_groq: String,
+    pub gemini_fallback: Option<String>,
+    pub first_run_probed: bool,
+}
+
+impl Default for ModelSettings {
+    fn default() -> Self {
+        Self {
+            chat_groq: DEFAULT_GROQ_CHAT_MODEL.to_string(),
+            vision_groq: None,
+            stt_groq: DEFAULT_GROQ_STT_MODEL.to_string(),
+            web_groq: DEFAULT_GROQ_WEB_MODEL.to_string(),
+            gemini_fallback: None,
+            first_run_probed: false,
+        }
+    }
+}
+
+impl ModelSettings {
+    pub fn sanitize(&mut self) {
+        if self.chat_groq.trim().is_empty() {
+            self.chat_groq = DEFAULT_GROQ_CHAT_MODEL.to_string();
+        } else {
+            self.chat_groq = self.chat_groq.trim().to_string();
+        }
+        if self.stt_groq.trim().is_empty() {
+            self.stt_groq = DEFAULT_GROQ_STT_MODEL.to_string();
+        } else {
+            self.stt_groq = self.stt_groq.trim().to_string();
+        }
+        if self.web_groq.trim().is_empty() {
+            self.web_groq = DEFAULT_GROQ_WEB_MODEL.to_string();
+        } else {
+            self.web_groq = self.web_groq.trim().to_string();
+        }
+        self.vision_groq = self
+            .vision_groq
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        self.gemini_fallback = self
+            .gemini_fallback
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -208,6 +267,7 @@ pub struct Settings {
     pub display: DisplaySettings,
     pub audio: AudioSettings,
     pub key_slots: Vec<KeySlotMeta>,
+    pub models: ModelSettings,
 }
 
 impl Default for Settings {
@@ -221,6 +281,7 @@ impl Default for Settings {
             display: DisplaySettings::default(),
             audio: AudioSettings::default(),
             key_slots: default_key_slots(),
+            models: ModelSettings::default(),
         }
     }
 }
@@ -231,6 +292,7 @@ impl Settings {
     pub fn sanitize(&mut self) {
         self.display.clamp();
         self.audio.clamp();
+        self.models.sanitize();
         for action in HotkeyAction::ALL {
             let key = action.id().to_string();
             let needs_default = self
@@ -480,5 +542,23 @@ mod tests {
         assert!(!reloaded2.key_slots[0].key_matches_binding());
 
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn model_settings_keep_vision_and_gemini_unset_by_default() {
+        let mut s = Settings::default();
+        assert_eq!(s.models.chat_groq, DEFAULT_GROQ_CHAT_MODEL);
+        assert_eq!(s.models.stt_groq, DEFAULT_GROQ_STT_MODEL);
+        assert_eq!(s.models.vision_groq, None);
+        assert_eq!(s.models.gemini_fallback, None);
+        assert!(!s.models.first_run_probed);
+
+        s.models.chat_groq = "   ".to_string();
+        s.models.vision_groq = Some("  ".to_string());
+        s.models.gemini_fallback = Some("  cand-gem  ".to_string());
+        s.sanitize();
+        assert_eq!(s.models.chat_groq, DEFAULT_GROQ_CHAT_MODEL);
+        assert_eq!(s.models.vision_groq, None);
+        assert_eq!(s.models.gemini_fallback.as_deref(), Some("cand-gem"));
     }
 }

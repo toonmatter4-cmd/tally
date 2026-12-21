@@ -16,6 +16,7 @@ use crate::providers::groq::GroqAdapter;
 use crate::providers::{
     CallContext, Capability, ChatRequest, ImagePart, ProviderError, ProviderId,
 };
+use crate::settings_store::ModelSettings;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -355,6 +356,14 @@ impl CapabilityRegistry {
             .unwrap_or(TriState::Unknown)
     }
 
+    /// Returns the full capability record for `(provider, model_id)` (all `Unknown` if unseen).
+    pub fn capabilities_of(&self, provider: ProviderId, model_id: &str) -> ModelCapabilities {
+        self.entries
+            .get(&entry_key(provider, model_id))
+            .cloned()
+            .unwrap_or_default()
+    }
+
     pub fn can_do(&self, provider: ProviderId, model_id: &str, required: &[Capability]) -> bool {
         required
             .iter()
@@ -456,6 +465,67 @@ impl CapabilityRegistry {
         };
         serde_json::from_str::<Self>(&raw).unwrap_or_else(|_| Self::seeded())
     }
+}
+
+/// Checks configured model IDs against a provider's live models list and returns spec section 7
+/// drift messages for any model that is no longer available.
+pub fn missing_selected_models(selected: &[String], live_ids: &[String]) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let mut seen = Vec::new();
+    for id in selected {
+        let trimmed = id.trim();
+        if trimmed.is_empty() || seen.contains(&trimmed) {
+            continue;
+        }
+        seen.push(trimmed);
+        if !live_ids.iter().any(|live| live == trimmed) {
+            warnings.push(format!(
+                "Model {trimmed} is no longer available. Choose another in Settings > Models."
+            ));
+        }
+    }
+    warnings
+}
+
+/// Builds the list of first-run probe targets from the user's selected models.
+/// Web search is intentionally excluded (stays `Unknown` until Phase 5).
+pub fn build_first_run_targets(models: &ModelSettings, provider: ProviderId) -> Vec<ProbeTarget> {
+    let mut targets = Vec::new();
+    match provider {
+        ProviderId::Groq => {
+            if !models.chat_groq.trim().is_empty() {
+                targets.push(ProbeTarget {
+                    provider: ProviderId::Groq,
+                    model_id: models.chat_groq.clone(),
+                    task: TaskKind::Chat,
+                });
+            }
+            if let Some(vis) = models.vision_groq.as_deref().filter(|s| !s.is_empty()) {
+                targets.push(ProbeTarget {
+                    provider: ProviderId::Groq,
+                    model_id: vis.to_string(),
+                    task: TaskKind::Vision,
+                });
+            }
+            if !models.stt_groq.trim().is_empty() {
+                targets.push(ProbeTarget {
+                    provider: ProviderId::Groq,
+                    model_id: models.stt_groq.clone(),
+                    task: TaskKind::Stt,
+                });
+            }
+        }
+        ProviderId::Gemini => {
+            if let Some(gem) = models.gemini_fallback.as_deref().filter(|s| !s.is_empty()) {
+                targets.push(ProbeTarget {
+                    provider: ProviderId::Gemini,
+                    model_id: gem.to_string(),
+                    task: TaskKind::Chat,
+                });
+            }
+        }
+    }
+    targets
 }
 
 #[cfg(test)]
@@ -722,5 +792,29 @@ mod tests {
             reg.get(ProviderId::Groq, "new-model", Capability::Vision),
             TriState::Unknown
         );
+    }
+
+    #[test]
+    fn missing_selected_models_formats_spec_message_and_deduplicates() {
+        let selected = vec![
+            "openai/gpt-oss-20b".to_string(),
+            "old-retired-model".to_string(),
+            "old-retired-model".to_string(),
+        ];
+        let live = vec!["openai/gpt-oss-20b".to_string()];
+        let warnings = missing_selected_models(&selected, &live);
+        assert_eq!(
+            warnings,
+            vec!["Model old-retired-model is no longer available. Choose another in Settings > Models."]
+        );
+    }
+
+    #[test]
+    fn build_first_run_targets_excludes_web_search_and_unset_models() {
+        let m = ModelSettings::default();
+        let groq_targets = build_first_run_targets(&m, ProviderId::Groq);
+        let tasks: Vec<TaskKind> = groq_targets.iter().map(|t| t.task).collect();
+        assert_eq!(tasks, vec![TaskKind::Chat, TaskKind::Stt]);
+        assert!(build_first_run_targets(&m, ProviderId::Gemini).is_empty());
     }
 }

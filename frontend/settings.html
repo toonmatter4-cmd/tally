@@ -18,6 +18,7 @@
     <nav class="tabs" role="tablist">
       <button type="button" class="tab active" data-tab="hotkeys">Hotkeys</button>
       <button type="button" class="tab" data-tab="keys">Keys</button>
+      <button type="button" class="tab" data-tab="models">Models</button>
       <button type="button" class="tab" data-tab="display">Display</button>
       <button type="button" class="tab" data-tab="audio">Audio</button>
       <button type="button" class="tab" data-tab="logs">Logs</button>
@@ -44,6 +45,18 @@
           <span class="note" style="margin:0;align-self:center;">Resets provider, enabled, and base URL only — saved keys are not deleted.</span>
         </div>
         <p id="keys-msg" class="msg ok" hidden></p>
+      </section>
+
+      <section id="tab-models" class="panel" hidden>
+        <div class="models-toolbar">
+          <button id="refresh-models" type="button" class="secondary">Refresh live models</button>
+          <button id="reset-models" type="button" class="secondary">Reset defaults</button>
+          <span class="info" data-tip="Fetches each provider's live models list using your enabled bound key. Never sends unbound keys or http:// URLs.">i</span>
+        </div>
+        <div id="models-warnings" class="models-warnings" hidden></div>
+        <div id="models-notes" class="models-notes" hidden></div>
+        <div id="models-list"></div>
+        <p id="models-msg" class="msg ok" hidden></p>
       </section>
 
       <section id="tab-display" class="panel" hidden>

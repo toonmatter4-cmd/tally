@@ -8,22 +8,22 @@
 //! Panic does not wipe the real audio buffer.
 
 mod audio;
-#[allow(dead_code)] // wired into UI & live chain in 2F–2H
 mod capabilities;
 mod defaults;
 mod diag;
 mod errors;
 mod hit_test;
 mod hotkeys;
-#[allow(dead_code)] // wired into UI & live chain in 2F–2H
+#[allow(dead_code)] // wired into live chain in 2H
 mod key_pool;
 mod keystore;
 mod log;
+mod models_ui;
 mod operation;
 mod overlay;
 mod panic;
 mod pipeline;
-#[allow(dead_code)] // wired into UI & live chain in 2F–2H
+#[allow(dead_code)] // wired into live chain in 2H
 mod providers;
 mod settings_store;
 mod status;
@@ -37,13 +37,16 @@ use keystore::{
     WinCredentialStore, REENTER_KEY_MSG,
 };
 use log::{LogEntry, LogRing, RingLayer};
+use models_ui::{ModelsRuntimeState, ModelsStateView, ProbeModelResult};
 use operation::OperationController;
 use overlay::TauriSink;
 use providers::gemini::GeminiAdapter;
 use providers::groq::GroqAdapter;
 use providers::{CallContext, ProviderError, ProviderId};
 use serde::Serialize;
-use settings_store::{AudioSettings, DisplaySettings, KeySlotMeta, Settings, SettingsState};
+use settings_store::{
+    AudioSettings, DisplaySettings, KeySlotMeta, ModelSettings, Settings, SettingsState,
+};
 use status::StatusPayload;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -612,6 +615,121 @@ async fn test_key_slot(
     })
 }
 
+fn build_models_state_view(
+    settings_state: &SettingsState,
+    keys: &KeyRuntimeState,
+    models_state: &ModelsRuntimeState,
+) -> ModelsStateView {
+    let selected = lock(&settings_state.settings).models.clone();
+    let reg = lock(&models_state.registry);
+    let live = lock(&models_state.live);
+    let has_groq =
+        models_ui::find_usable_slot(settings_state, keys.store.as_ref(), ProviderId::Groq)
+            .is_some();
+    let has_gemini =
+        models_ui::find_usable_slot(settings_state, keys.store.as_ref(), ProviderId::Gemini)
+            .is_some();
+    models_ui::build_models_view(&selected, &reg, &live, has_groq, has_gemini)
+}
+
+#[tauri::command]
+fn get_models_state(
+    settings_state: tauri::State<'_, Arc<SettingsState>>,
+    keys: tauri::State<'_, Arc<KeyRuntimeState>>,
+    models_state: tauri::State<'_, Arc<ModelsRuntimeState>>,
+) -> ModelsStateView {
+    build_models_state_view(&settings_state, &keys, &models_state)
+}
+
+#[tauri::command]
+async fn refresh_live_models(
+    settings_state: tauri::State<'_, Arc<SettingsState>>,
+    keys: tauri::State<'_, Arc<KeyRuntimeState>>,
+    models_state: tauri::State<'_, Arc<ModelsRuntimeState>>,
+) -> Result<ModelsStateView, String> {
+    let _ = models_ui::refresh_live_models_inner(
+        settings_state.inner(),
+        &keys.store,
+        models_state.inner(),
+        &keys.groq,
+        &keys.gemini,
+    )
+    .await;
+    Ok(build_models_state_view(
+        settings_state.inner(),
+        keys.inner(),
+        models_state.inner(),
+    ))
+}
+
+#[tauri::command]
+async fn probe_model(
+    settings_state: tauri::State<'_, Arc<SettingsState>>,
+    keys: tauri::State<'_, Arc<KeyRuntimeState>>,
+    models_state: tauri::State<'_, Arc<ModelsRuntimeState>>,
+    provider: ProviderId,
+    model_id: String,
+    task: capabilities::TaskKind,
+) -> Result<ProbeModelResult, String> {
+    let (ok, message) = models_ui::probe_single_model_inner(
+        settings_state.inner(),
+        &keys.store,
+        models_state.inner(),
+        &keys.groq,
+        &keys.gemini,
+        models_ui::ProbeRequest {
+            provider,
+            model_id: &model_id,
+            task,
+        },
+    )
+    .await;
+    Ok(ProbeModelResult {
+        ok,
+        message,
+        state: build_models_state_view(settings_state.inner(), keys.inner(), models_state.inner()),
+    })
+}
+
+#[tauri::command]
+fn save_model_selection(
+    settings_state: tauri::State<'_, Arc<SettingsState>>,
+    keys: tauri::State<'_, Arc<KeyRuntimeState>>,
+    models_state: tauri::State<'_, Arc<ModelsRuntimeState>>,
+    mut models: ModelSettings,
+) -> Result<ModelsStateView, String> {
+    let saved = {
+        let mut s = lock(&settings_state.settings);
+        models.first_run_probed = s.models.first_run_probed;
+        models.sanitize();
+        s.models = models;
+        s.clone()
+    };
+    settings_store::save_to(&settings_state.path, &saved)?;
+    {
+        let mut live = lock(&models_state.live);
+        models_ui::recompute_missing_warnings(&saved.models, &mut live);
+    }
+    Ok(build_models_state_view(
+        settings_state.inner(),
+        keys.inner(),
+        models_state.inner(),
+    ))
+}
+
+#[tauri::command]
+fn reset_model_settings(
+    settings_state: tauri::State<'_, Arc<SettingsState>>,
+    keys: tauri::State<'_, Arc<KeyRuntimeState>>,
+    models_state: tauri::State<'_, Arc<ModelsRuntimeState>>,
+) -> Result<ModelsStateView, String> {
+    let defaults = ModelSettings {
+        first_run_probed: lock(&settings_state.settings).models.first_run_probed,
+        ..Default::default()
+    };
+    save_model_selection(settings_state, keys, models_state, defaults)
+}
+
 #[tauri::command]
 fn get_logs(ring: tauri::State<'_, Arc<LogRing>>, level: String) -> Vec<LogEntry> {
     ring.entries(&level)
@@ -706,6 +824,11 @@ fn main() {
             remove_api_key,
             reset_key_slots_defaults,
             test_key_slot,
+            get_models_state,
+            refresh_live_models,
+            probe_model,
+            save_model_selection,
+            reset_model_settings,
             hide_settings,
             quit_app
         ])
@@ -744,8 +867,15 @@ fn main() {
                     );
                 }
             }
+            let models_state = Arc::new(ModelsRuntimeState::load(
+                config_dir.join("capabilities.json"),
+            ));
+            let s_bg = Arc::clone(&settings_state);
+            let k_bg = Arc::clone(&key_runtime);
+            let m_bg = Arc::clone(&models_state);
             app.manage(settings_state);
             app.manage(key_runtime);
+            app.manage(models_state);
 
             if let Some(settings_win) = app.get_webview_window(overlay::SETTINGS_LABEL) {
                 let _ = overlay::harden_settings_window(&settings_win);
@@ -761,6 +891,33 @@ fn main() {
                 Arc::clone(&controller),
             )?;
             hotkeys::register_all(app.handle(), &controller);
+            // Non-blocking startup drift check + first-run probes using usable bound keys only.
+            let ctrl_bg = Arc::clone(&controller);
+            tauri::async_runtime::spawn(async move {
+                let warnings = models_ui::refresh_live_models_inner(
+                    &s_bg,
+                    &k_bg.store,
+                    &m_bg,
+                    &k_bg.groq,
+                    &k_bg.gemini,
+                )
+                .await;
+                if let Some(first) = warnings.first() {
+                    ctrl_bg.report_system_message(first.clone());
+                    tracing::warn!(
+                        action = "startup_model_check",
+                        "configured model missing: {first}"
+                    );
+                }
+                models_ui::run_first_run_probes_if_needed(
+                    &s_bg,
+                    &k_bg.store,
+                    &m_bg,
+                    &k_bg.groq,
+                    &k_bg.gemini,
+                )
+                .await;
+            });
             Ok(())
         })
         .run(tauri::generate_context!());
