@@ -29,6 +29,7 @@ mod providers;
 mod see_flow;
 mod settings_store;
 mod status;
+mod web_routing;
 
 use diag::{lock, Shared};
 use hit_test::Rect;

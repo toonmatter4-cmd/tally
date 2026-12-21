@@ -76,6 +76,7 @@ impl GroqAdapter {
 
         if req.enable_browser_search {
             body["tools"] = json!([{ "type": "browser_search" }]);
+            body["tool_choice"] = json!("required");
         }
 
         body
@@ -442,6 +443,7 @@ mod tests {
         };
         let body = GroqAdapter::build_chat_body(&req);
         assert_eq!(body["tools"][0]["type"], "browser_search");
+        assert_eq!(body["tool_choice"], "required");
         assert!(body.get("response_format").is_none());
         assert!(body.get("reasoning_format").is_none());
     }
