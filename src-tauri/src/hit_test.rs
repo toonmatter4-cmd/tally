@@ -41,8 +41,8 @@ impl Rect {
 /// 1. **Fail-safe:** with no usable rectangles the window stays interactive, so the user can never
 ///    be locked out.
 /// 2. The cursor is inside an interactive rectangle: interactive.
-/// 3. **Held button:** if the left button is down and the window was already interactive (a drag,
-///    a scroll-bar drag or a text selection started on the overlay), stay interactive until release.
+/// 3. **Held button:** if the left button is down and the window was already interactive (a pill
+///    drag or scrollbar thumb drag started on the overlay), stay interactive until release.
 /// 4. Otherwise click-through.
 pub fn decide_interactive(
     rects: &[Rect],
@@ -165,10 +165,53 @@ mod tests {
     }
 
     #[test]
-    fn multiple_rects_any_match_wins() {
-        let rects = [r(0.0, 0.0, 10.0, 10.0), r(200.0, 200.0, 40.0, 40.0)];
-        assert!(decide_interactive(&rects, (210.0, 210.0), false, false));
-        assert!(!decide_interactive(&rects, (100.0, 100.0), false, false));
+    fn pill_and_scrollbar_are_interactive_card_body_is_click_through() {
+        let pill = r(8.0, 8.0, 404.0, 40.0);
+        let scrollbar = r(397.0, 62.0, 12.0, 448.0);
+        let rects = [pill, scrollbar];
+        // Pill is interactive.
+        assert!(decide_interactive(&rects, (50.0, 20.0), false, false));
+        // Narrow scrollbar strip is interactive.
+        assert!(decide_interactive(&rects, (402.0, 200.0), false, false));
+        // Answer card text/body is click-through.
+        assert!(!decide_interactive(&rects, (200.0, 200.0), false, true));
+        // Empty window background is click-through.
+        assert!(!decide_interactive(&rects, (200.0, 560.0), false, false));
+    }
+
+    #[test]
+    fn no_overflow_keeps_only_pill_interactive() {
+        let pill = r(8.0, 8.0, 404.0, 40.0);
+        let rects = [pill];
+        assert!(decide_interactive(&rects, (20.0, 20.0), false, false));
+        // Where the scrollbar would sit if there were overflow: click-through.
+        assert!(!decide_interactive(&rects, (402.0, 200.0), false, true));
+        assert!(!decide_interactive(&rects, (200.0, 200.0), false, false));
+    }
+
+    #[test]
+    fn answer_cleared_removes_scrollbar_rect() {
+        let pill = r(8.0, 8.0, 404.0, 40.0);
+        let with_scrollbar = [pill, r(397.0, 62.0, 12.0, 448.0)];
+        assert!(decide_interactive(
+            &with_scrollbar,
+            (402.0, 200.0),
+            false,
+            false
+        ));
+        let cleared = [pill];
+        assert!(!decide_interactive(&cleared, (402.0, 200.0), false, true));
+    }
+
+    #[test]
+    fn held_button_keeps_scrollbar_drag_interactive_until_release() {
+        let pill = r(8.0, 8.0, 404.0, 40.0);
+        let scrollbar = r(397.0, 62.0, 12.0, 448.0);
+        let rects = [pill, scrollbar];
+        // Drag started on the scrollbar thumb and cursor drifts onto the card text or outside.
+        assert!(decide_interactive(&rects, (200.0, 200.0), true, true));
+        // Released: back to click-through over the card text.
+        assert!(!decide_interactive(&rects, (200.0, 200.0), false, true));
     }
 
     #[test]
@@ -190,7 +233,7 @@ mod tests {
 
     #[test]
     fn gap_uncovered_area_is_true() {
-        let rects = [r(8.0, 8.0, 404.0, 40.0), r(8.0, 56.0, 404.0, 480.0)];
+        let rects = [r(8.0, 8.0, 404.0, 40.0), r(397.0, 62.0, 12.0, 448.0)];
         assert!(has_see_through_gap(&rects, 420.0, 600.0));
     }
 }

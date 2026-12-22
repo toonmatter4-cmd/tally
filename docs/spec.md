@@ -151,12 +151,12 @@ Hard rules:
 
 There is **no user-facing click-through toggle or hotkey.** It is automatic.
 
-- Interactive elements are the pill/drag handle, buttons, and the answer text area (so I can scroll and copy). Everything else is click-through.
+- Interactive elements are **only** the pill/drag handle (always, including its buttons) and a narrow vertical scrollbar strip on the answer card when the answer overflows the card height. The rest of the answer card, including its text, and everything else are click-through so you can click, drag and scroll whatever is behind the overlay.
 - The frontend reports the on-screen rectangles of interactive elements to Rust (`set_interactive_rects`), on load and whenever layout changes (`ResizeObserver`), in physical pixels (apply the window scale factor).
 - Rust runs a lightweight **hit-test loop** (about every 16 to 33 ms, only while the overlay is visible): read the cursor position, test it against the rectangles, and call `set_ignore_cursor_events(true)` when outside and `false` when inside. Keep the geometry check as a **pure function** so it is unit-testable.
 - *Why this design:* as far as I know, Tauri's `set_ignore_cursor_events` has no equivalent of Electron's "forward mouse-move events", so the page cannot detect hover while the window ignores the mouse. Check how OpenCluely handles this and use the best working approach; if you find a cleaner one (for example handling `WM_NCHITTEST` so non-interactive areas return transparent), propose it.
 - **The pill is always interactive**, so I can never get locked out.
-- While the mouse button is held down after starting on an interactive element (dragging, scroll-bar drag, text selection), do not flip back to click-through until release.
+- While the mouse button is held down after starting on an interactive element (dragging the pill or dragging the scrollbar thumb), do not flip back to click-through until release.
 - **Fail-safe:** if the loop errors, stops, or the rectangle list is empty, set `ignore_cursor_events(false)` (the overlay becomes clickable). Never fail into a stuck click-through state. The loop is supervised and restarted if it dies.
 - Nothing about this is persisted. On every show/hide, wake from sleep, and app start, the overlay resets to this default behavior.
 - Why there is no toggle: when a window ignores the mouse, any on-screen button to undo that cannot be clicked. That is how a manual toggle locks the user out.

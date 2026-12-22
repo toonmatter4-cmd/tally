@@ -17,19 +17,24 @@
         <button id="quit" type="button" title="Quit tally">&times;</button>
       </div>
 
-      <section id="card" class="glass" data-interactive hidden>
-        <div id="op-row">
-          <span id="op-label"></span>
+      <div id="card-wrap" hidden>
+        <section id="card" class="glass" hidden>
+          <div id="op-row">
+            <span id="op-label"></span>
+          </div>
+          <p id="op-message" class="message" hidden></p>
+          <div id="heard-wrap" hidden>
+            <button id="heard-toggle" type="button">Heard &#9656;</button>
+            <p id="heard-text" hidden></p>
+          </div>
+          <div id="answer" hidden></div>
+          <div id="tags" hidden></div>
+          <div id="meta" hidden></div>
+        </section>
+        <div id="card-scrollbar" data-interactive hidden aria-label="Scroll answer">
+          <div id="card-scrollbar-thumb"></div>
         </div>
-        <p id="op-message" class="message" hidden></p>
-        <div id="heard-wrap" hidden>
-          <button id="heard-toggle" type="button">Heard &#9656;</button>
-          <p id="heard-text" hidden></p>
-        </div>
-        <div id="answer" hidden></div>
-        <div id="tags" hidden></div>
-        <div id="meta" hidden></div>
-      </section>
+      </div>
 
       <section id="diag-panel" class="glass" data-interactive hidden>
         <h2>Audio spike (debug)</h2>

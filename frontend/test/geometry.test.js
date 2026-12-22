@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { toPhysicalRects } = require('../shared/geometry.js');
+const { toPhysicalRects, scrollbarStripRect } = require('../shared/geometry.js');
 
 const box = (left, top, width, height) => ({ left, top, width, height });
 
@@ -23,4 +23,16 @@ test('drops empty and non-finite rectangles', () => {
 
 test('empty input gives an empty list', () => {
   assert.deepEqual(toPhysicalRects([], 2), []);
+});
+
+test('scrollbarStripRect returns narrow right-edge strip only on overflow', () => {
+  assert.deepEqual(scrollbarStripRect(box(8, 56, 404, 460), 800, 460, 12), {
+    left: 400,
+    top: 56,
+    width: 12,
+    height: 460
+  });
+  assert.equal(scrollbarStripRect(box(8, 56, 404, 460), 460, 460, 12), null);
+  assert.equal(scrollbarStripRect(box(8, 56, 404, 460), 461, 460, 12), null);
+  assert.equal(scrollbarStripRect(box(0, 0, 0, 0), 800, 460, 12), null);
 });

@@ -19,7 +19,26 @@
     return out;
   }
 
-  var api = { toPhysicalRects: toPhysicalRects };
+  function scrollbarStripRect(cardRect, scrollHeight, clientHeight, widthPx) {
+    if (!cardRect || !Number.isFinite(scrollHeight) || !Number.isFinite(clientHeight)) {
+      return null;
+    }
+    if (cardRect.width <= 0 || cardRect.height <= 0 || scrollHeight <= clientHeight + 1) {
+      return null;
+    }
+    var w = Number.isFinite(widthPx) && widthPx > 0 ? Math.min(widthPx, cardRect.width) : 12;
+    return {
+      left: cardRect.left + cardRect.width - w,
+      top: cardRect.top,
+      width: w,
+      height: cardRect.height
+    };
+  }
+
+  var api = {
+    toPhysicalRects: toPhysicalRects,
+    scrollbarStripRect: scrollbarStripRect
+  };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = api;
   } else {

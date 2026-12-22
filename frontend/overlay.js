@@ -13,37 +13,110 @@
     return document.getElementById(id);
   }
 
-  // ---- 1. Report interactive rectangles (visible elements only; pill is always included) ----
+  // ---- 1. Report interactive rectangles (pill + optional overflow scrollbar strip ONLY) ----
   var pending = false;
+  function sendRectsNow() {
+    var els = document.querySelectorAll('[data-interactive]');
+    var boxes = [];
+    Array.prototype.forEach.call(els, function (el) {
+      if (el.hidden) return;
+      var rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        boxes.push(rect);
+      }
+    });
+    var rects = window.TallyGeometry.toPhysicalRects(boxes, window.devicePixelRatio || 1);
+    invoke('set_interactive_rects', { rects: rects }).catch(function () {});
+  }
+
   function reportRects() {
     if (pending) return;
     pending = true;
     window.requestAnimationFrame(function () {
       pending = false;
-      var els = document.querySelectorAll('[data-interactive]');
-      var boxes = [];
-      Array.prototype.forEach.call(els, function (el) {
-        if (el.hidden) return;
-        var rect = el.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          boxes.push(rect);
-        }
-      });
-      var rects = window.TallyGeometry.toPhysicalRects(boxes, window.devicePixelRatio || 1);
-      invoke('set_interactive_rects', { rects: rects }).catch(function () {});
+      sendRectsNow();
     });
   }
 
-  var observer = new ResizeObserver(reportRects);
-  Array.prototype.forEach.call(document.querySelectorAll('[data-interactive]'), function (el) {
-    observer.observe(el);
+  var scrollbarDragging = false;
+  var dragStartY = 0;
+  var dragStartScrollTop = 0;
+
+  function updateScrollbarThumb() {
+    var card = $('card');
+    var track = $('card-scrollbar');
+    var thumb = $('card-scrollbar-thumb');
+    if (!card || !track || !thumb || track.hidden) return;
+    var trackH = track.clientHeight;
+    var viewH = card.clientHeight;
+    var scrollH = card.scrollHeight;
+    if (trackH <= 0 || scrollH <= viewH + 1) return;
+    var thumbH = Math.max(28, Math.round((viewH / scrollH) * trackH));
+    var maxThumbTop = Math.max(0, trackH - thumbH);
+    var maxScroll = Math.max(1, scrollH - viewH);
+    var thumbTop = Math.round((card.scrollTop / maxScroll) * maxThumbTop);
+    thumb.style.height = thumbH + 'px';
+    thumb.style.top = Math.max(0, Math.min(maxThumbTop, thumbTop)) + 'px';
+  }
+
+  function syncScrollbar(forceImmediate) {
+    var card = $('card');
+    var wrap = $('card-wrap');
+    var track = $('card-scrollbar');
+    if (!card || !wrap || !track) return;
+    var rect = card.getBoundingClientRect();
+    var hasOverflow =
+      !document.hidden &&
+      !wrap.hidden &&
+      !card.hidden &&
+      window.TallyGeometry.scrollbarStripRect(
+        rect,
+        card.scrollHeight,
+        card.clientHeight,
+        12
+      ) !== null;
+    var changed = track.hidden === hasOverflow;
+    track.hidden = !hasOverflow;
+    if (hasOverflow) {
+      updateScrollbarThumb();
+    } else {
+      card.scrollTop = 0;
+    }
+    if (forceImmediate) {
+      sendRectsNow();
+    } else if (changed) {
+      reportRects();
+    }
+  }
+
+  var observer = new ResizeObserver(function () {
+    syncScrollbar(false);
+    reportRects();
   });
+  observer.observe($('pill'));
+  observer.observe($('card'));
+  observer.observe($('answer'));
+  observer.observe($('diag-panel'));
   observer.observe(document.body);
-  window.addEventListener('resize', reportRects);
-  window.setInterval(reportRects, 2000);
+  window.addEventListener('resize', function () {
+    syncScrollbar(false);
+    reportRects();
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) {
+      $('card-scrollbar').hidden = true;
+      sendRectsNow();
+    } else {
+      syncScrollbar(true);
+    }
+  });
+  window.setInterval(function () {
+    syncScrollbar(false);
+    reportRects();
+  }, 2000);
   reportRects();
 
-  // ---- 2. Buttons ----
+  // ---- 2. Buttons & custom scrollbar controls ----
   $('quit').addEventListener('click', function () {
     invoke('quit_app').catch(function () {});
   });
@@ -52,6 +125,58 @@
     S.toggleHeard(state);
     renderState();
   });
+
+  $('card').addEventListener('scroll', updateScrollbarThumb);
+
+  $('card-scrollbar').addEventListener('wheel', function (ev) {
+    ev.preventDefault();
+    $('card').scrollTop += ev.deltaY;
+    updateScrollbarThumb();
+  }, { passive: false });
+
+  $('card-scrollbar').addEventListener('pointerdown', function (ev) {
+    var track = $('card-scrollbar');
+    var thumb = $('card-scrollbar-thumb');
+    var card = $('card');
+    if (ev.target === thumb) {
+      scrollbarDragging = true;
+      dragStartY = ev.clientY;
+      dragStartScrollTop = card.scrollTop;
+      track.classList.add('dragging');
+      try { track.setPointerCapture(ev.pointerId); } catch (_) {}
+      ev.preventDefault();
+      return;
+    }
+    // Track click: jump proportionally to where the user clicked.
+    var rect = track.getBoundingClientRect();
+    var thumbH = thumb.getBoundingClientRect().height || 28;
+    var maxThumbTop = Math.max(1, rect.height - thumbH);
+    var ratio = Math.max(0, Math.min(1, (ev.clientY - rect.top - thumbH / 2) / maxThumbTop));
+    card.scrollTop = ratio * Math.max(0, card.scrollHeight - card.clientHeight);
+    updateScrollbarThumb();
+  });
+
+  $('card-scrollbar').addEventListener('pointermove', function (ev) {
+    if (!scrollbarDragging) return;
+    var track = $('card-scrollbar');
+    var thumb = $('card-scrollbar-thumb');
+    var card = $('card');
+    var maxThumbTop = Math.max(1, track.clientHeight - (thumb.getBoundingClientRect().height || 28));
+    var maxScroll = Math.max(0, card.scrollHeight - card.clientHeight);
+    var dy = ev.clientY - dragStartY;
+    card.scrollTop = dragStartScrollTop + (dy / maxThumbTop) * maxScroll;
+    updateScrollbarThumb();
+  });
+
+  function endScrollbarDrag(ev) {
+    if (!scrollbarDragging) return;
+    scrollbarDragging = false;
+    var track = $('card-scrollbar');
+    track.classList.remove('dragging');
+    try { track.releasePointerCapture(ev.pointerId); } catch (_) {}
+  }
+  $('card-scrollbar').addEventListener('pointerup', endScrollbarDrag);
+  $('card-scrollbar').addEventListener('pointercancel', endScrollbarDrag);
 
   // ---- 3. Render status & optional debug diagnostics ----
   function set(id, text, cls) {
@@ -73,8 +198,10 @@
       Math.round(Math.max(0, Math.min(1, state.level)) * 100) + '%';
 
     var showCard = S.shouldShowCard(state);
+    var wrap = $('card-wrap');
     var card = $('card');
     var cardChanged = card.hidden === showCard;
+    wrap.hidden = !showCard;
     card.hidden = !showCard;
 
     var opInfo = S.formatOp(state.op);
@@ -119,6 +246,7 @@
     metaEl.hidden = !metaText;
     metaEl.textContent = metaText;
 
+    syncScrollbar(cardChanged && !showCard);
     if (cardChanged) {
       reportRects();
     }
@@ -192,7 +320,10 @@
 
   listen('clear', function () {
     S.applyClear(state);
+    $('card').scrollTop = 0;
+    $('card-scrollbar').hidden = true;
     renderState();
+    sendRectsNow();
   });
 
   listen('diag', function (event) {
@@ -208,6 +339,7 @@
       var a = Math.max(0.25, Math.min(1, display.opacityPercent / 100));
       document.documentElement.style.setProperty('--glass-opacity', String(a));
     }
+    syncScrollbar(false);
     reportRects();
   }
 
