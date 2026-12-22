@@ -6,15 +6,17 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-windows:
     runs-on: windows-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4.2.2
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4.1.0
         with:
           node-version: 22
           cache: npm
@@ -23,7 +25,7 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.7.5
         with:
           workspaces: src-tauri
 
@@ -32,6 +34,14 @@ jobs:
 
       - name: Frontend tests
         run: npm test
+
+      - name: Rust formatting
+        run: cargo fmt --check
+        working-directory: src-tauri
+
+      - name: Rust lints (warnings are errors)
+        run: cargo clippy --all-targets -- -D warnings
+        working-directory: src-tauri
 
       - name: Rust tests
         run: cargo test
@@ -47,12 +57,31 @@ jobs:
           if (-not $exe) { throw "NSIS installer not found." }
           $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
           "$hash  $($exe.Name)" | Set-Content -Path "SHA256SUMS.txt" -Encoding ascii
-          Copy-Item $exe.FullName -Destination "."
+          New-Item -ItemType Directory -Path "dist-release" -Force | Out-Null
+          Copy-Item $exe.FullName -Destination "dist-release/" -Force
+          Copy-Item "SHA256SUMS.txt" -Destination "dist-release/" -Force
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4.6.0
+        with:
+          name: tally-windows-nsis
+          path: dist-release/*
+          if-no-files-found: error
+
+  publish-release:
+    needs: build-windows
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4.1.8
+        with:
+          name: tally-windows-nsis
+          path: dist-release
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v2.2.1
         with:
-          files: |
-            tally_*_x64-setup.exe
-            SHA256SUMS.txt
+          files: dist-release/*
           generate_release_notes: true

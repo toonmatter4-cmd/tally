@@ -8,7 +8,7 @@ use std::time::Duration;
 #[allow(dead_code)]
 pub const TRANSCRIPTION_TIMEOUT: Duration = Duration::from_secs(15);
 #[allow(dead_code)]
-pub const CHAT_FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(12);
+pub const CHAT_FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(15);
 #[allow(dead_code)]
 pub const BROWSER_SEARCH_FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(25);
 #[allow(dead_code)]
