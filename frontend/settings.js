@@ -1233,6 +1233,13 @@
         fetchModelsState();
         fetchProfilesState();
         fetchLogs();
+        invoke('check_for_updates')
+          .then(function (u) {
+            if (u && u.latestVersion) {
+              $('about-update').textContent = 'Update available: ' + u.latestVersion + ' (notify-only)';
+            }
+          })
+          .catch(function () {});
         if (!resp.settings.wizardCompleted) {
           setWizardVisible(true);
         }

@@ -383,6 +383,11 @@ fn spawn_status_bridge(
                 if next_meeting != last_meeting_sent {
                     last_meeting_sent = next_meeting;
                     controller.set_meeting_state(next_meeting, buffer_sec, level);
+                    if next_meeting == MeetingState::DeviceLost {
+                        controller.report_system_message(
+                            crate::errors::TallyError::AudioDeviceLost.user_message(),
+                        );
+                    }
                 } else {
                     let _ = app.emit(
                         "level",

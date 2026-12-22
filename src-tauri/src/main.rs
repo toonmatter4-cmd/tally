@@ -32,6 +32,7 @@ mod providers;
 mod see_flow;
 mod settings_store;
 mod status;
+mod update_check;
 mod web_routing;
 
 use diag::{lock, Shared};
@@ -422,7 +423,9 @@ fn save_api_key(
         let cloned = entry.clone();
         (cloned, s.clone())
     };
-    keys.store.set(slot, &trimmed).map_err(|e| e.to_string())?;
+    keys.store
+        .set(slot, &trimmed)
+        .map_err(|_| crate::errors::TallyError::CredentialStore.user_message())?;
     settings_store::save_to(&settings_state.path, &saved)?;
     *lock(&keys.store_error) = None;
     lock(&keys.pool).upsert_slot(SlotConfig {
@@ -939,6 +942,11 @@ fn complete_wizard(settings_state: tauri::State<'_, Arc<SettingsState>>) -> Resu
 }
 
 #[tauri::command]
+async fn check_for_updates() -> Option<update_check::UpdateNotice> {
+    update_check::check_default().await
+}
+
+#[tauri::command]
 fn hide_settings(app: tauri::AppHandle) {
     overlay::hide_settings_window(&app);
 }
@@ -1033,6 +1041,7 @@ fn main() {
             reset_profiles_defaults,
             run_pre_meeting_check,
             complete_wizard,
+            check_for_updates,
             hide_settings,
             quit_app
         ])

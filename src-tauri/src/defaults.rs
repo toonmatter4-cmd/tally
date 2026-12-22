@@ -47,6 +47,10 @@ pub const DEPRECATED_MODELS: &[(&str, &str)] = &[("gemini-3.5-flash", "gemini-3.
 /// Placeholder profile names cycled by `Ctrl+Alt+P` until Phase 6 adds the profile editor.
 pub const PLACEHOLDER_PROFILES: &[&str] = &["Default", "Sales demo", "Client review"];
 
+/// Placeholder GitHub Releases API URL used by `update_check.rs`.
+/// Replace `OWNER/tally` with your real GitHub username/repo before cutting a public release.
+pub const UPDATE_REPO_API_URL: &str = "https://api.github.com/repos/OWNER/tally/releases/latest";
+
 /// Default global hotkeys (spec section 3).
 pub const DEFAULT_HOTKEY_MEETING: &str = "Ctrl+Alt+M";
 pub const DEFAULT_HOTKEY_LISTEN: &str = "Ctrl+Alt+L";
