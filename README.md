@@ -82,7 +82,7 @@ You can re-run the wizard anytime from **Settings → About → Re-run first-run
 
 - **B4 (output device switching):** Switching Windows' default output device to a *different* physical audio device during capture is **deferred (untested)** because development happened on a single-device machine. Verify on a two-device machine before relying on hot-swapping mid-call.
 - **Display scaling checks:** Visual readability of **See** on `1080p`, `4K`, and high-DPI scaled displays (`125–150%`) has **not** yet been tested (verified on `1366×768 @ 100%`).
-- **Update checker placeholder:** `UPDATE_REPO_API_URL` in `src-tauri/src/defaults.rs` defaults to `https://api.github.com/repos/OWNER/tally/releases/latest` and fails silently until replaced with the real repository path.
+- **Update checker:** `UPDATE_REPO_API_URL` in `src-tauri/src/defaults.rs` points to `https://api.github.com/repos/toonmatter4-cmd/tally/releases/latest` (notify-only; fails silently if offline or no release exists yet).
 
 ---
 

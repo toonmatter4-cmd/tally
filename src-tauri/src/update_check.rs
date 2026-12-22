@@ -97,8 +97,11 @@ mod tests {
 
     #[tokio::test]
     async fn placeholder_repo_fails_silently() {
-        assert!(check_latest_release(UPDATE_REPO_API_URL, "0.0.1")
-            .await
-            .is_none());
+        assert!(check_latest_release(
+            "https://api.github.com/repos/OWNER/tally/releases/latest",
+            "0.1.0"
+        )
+        .await
+        .is_none());
     }
 }
