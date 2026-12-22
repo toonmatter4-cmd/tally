@@ -272,6 +272,7 @@ pub struct Settings {
     pub models: ModelSettings,
     pub profiles: Vec<Profile>,
     pub active_profile: String,
+    pub wizard_completed: bool,
 }
 
 impl Default for Settings {
@@ -293,6 +294,7 @@ impl Default for Settings {
             models: ModelSettings::default(),
             profiles,
             active_profile,
+            wizard_completed: false,
         }
     }
 }

@@ -1064,10 +1064,161 @@
     });
   });
 
+  // ---- Check tab & First-run wizard ----
+  function renderCheckItems(containerId, items) {
+    var el = $(containerId);
+    el.innerHTML = '';
+    (items || []).forEach(function (item) {
+      var card = document.createElement('div');
+      card.className = 'check-item';
+      var head = document.createElement('div');
+      head.className = 'check-item-head';
+      var label = document.createElement('span');
+      label.textContent = item.label;
+      var badge = document.createElement('span');
+      badge.className = 'badge ' + item.status;
+      badge.textContent = item.status.toUpperCase();
+      head.appendChild(label);
+      head.appendChild(badge);
+      card.appendChild(head);
+      if (item.detail) {
+        var det = document.createElement('div');
+        det.className = 'check-detail';
+        det.textContent = item.detail;
+        card.appendChild(det);
+      }
+      if (item.fixHint) {
+        var fix = document.createElement('div');
+        fix.className = 'check-fix';
+        fix.textContent = 'Fix: ' + item.fixHint;
+        card.appendChild(fix);
+      }
+      el.appendChild(card);
+    });
+  }
+
+  function runCheckInto(btnId, resultsId, msgId) {
+    var btn = $(btnId);
+    btn.disabled = true;
+    btn.textContent = 'Running…';
+    if (msgId) showMsg(msgId, '', true);
+    $(resultsId).innerHTML = '';
+    invoke('run_pre_meeting_check')
+      .then(function (items) {
+        renderCheckItems(resultsId, items);
+        if (msgId) showMsg(msgId, 'Pre-meeting check finished.', true);
+      })
+      .catch(function (err) {
+        if (msgId) showMsg(msgId, String(err), false);
+      })
+      .finally(function () {
+        btn.disabled = false;
+        btn.textContent = 'Run check';
+      });
+  }
+
+  $('check-run').addEventListener('click', function () {
+    runCheckInto('check-run', 'check-results', 'check-msg');
+  });
+
+  $('wiz-check-run').addEventListener('click', function () {
+    runCheckInto('wiz-check-run', 'wiz-check-results', null);
+  });
+
+  var wizardStep = 1;
+  var cachedHotkeyActions = [];
+
+  function setWizardVisible(visible) {
+    $('wizard-view').hidden = !visible;
+    document.querySelector('.tabs').hidden = visible;
+    Array.prototype.forEach.call(document.querySelectorAll('.panel'), function (p) {
+      if (visible) {
+        p.hidden = true;
+      } else {
+        var activeBtn = document.querySelector('.tab.active');
+        var target = activeBtn ? activeBtn.getAttribute('data-tab') : 'hotkeys';
+        p.hidden = p.id !== 'tab-' + target;
+      }
+    });
+    if (visible) {
+      renderWizardStep(1);
+    }
+  }
+
+  function renderWizardStep(step) {
+    wizardStep = Math.max(1, Math.min(5, step));
+    $('wizard-step-num').textContent = String(wizardStep);
+    Array.prototype.forEach.call(document.querySelectorAll('.wizard-step'), function (s) {
+      s.hidden = Number(s.getAttribute('data-step')) !== wizardStep;
+    });
+    $('wizard-back').disabled = wizardStep === 1;
+    $('wizard-next').hidden = wizardStep === 5;
+    $('wizard-finish').hidden = wizardStep !== 5;
+    if (wizardStep === 3) {
+      var list = $('wiz-hotkeys-list');
+      list.innerHTML = '';
+      cachedHotkeyActions.forEach(function (a) {
+        var lbl = document.createElement('span');
+        lbl.textContent = a.label;
+        var cmb = document.createElement('strong');
+        cmb.textContent = a.combo;
+        list.appendChild(lbl);
+        list.appendChild(cmb);
+      });
+    }
+  }
+
+  $('wizard-back').addEventListener('click', function () { renderWizardStep(wizardStep - 1); });
+  $('wizard-next').addEventListener('click', function () { renderWizardStep(wizardStep + 1); });
+
+  function finishWizard() {
+    invoke('complete_wizard')
+      .then(function () { setWizardVisible(false); })
+      .catch(function () { setWizardVisible(false); });
+  }
+
+  $('wizard-finish').addEventListener('click', finishWizard);
+  $('wizard-skip').addEventListener('click', finishWizard);
+  $('open-wizard-btn').addEventListener('click', function () { setWizardVisible(true); });
+
+  $('wiz-key-save-test').addEventListener('click', function () {
+    var provider = $('wiz-provider').value;
+    var slot = provider === 'gemini' ? 3 : 1;
+    var keyVal = ($('wiz-key-input').value || '').trim();
+    var msg = $('wiz-key-msg');
+    if (!keyVal) {
+      msg.hidden = false;
+      msg.className = 'slot-msg err';
+      msg.textContent = 'Paste an API key first.';
+      return;
+    }
+    msg.hidden = false;
+    msg.className = 'slot-msg';
+    msg.textContent = 'Saving and testing slot ' + slot + '…';
+    invoke('save_key_slot_meta', { slot: slot, provider: provider, enabled: true, baseUrl: null })
+      .then(function () {
+        return invoke('save_api_key', { slot: slot, apiKey: keyVal });
+      })
+      .then(function () {
+        $('wiz-key-input').value = '';
+        return invoke('test_key_slot', { slot: slot });
+      })
+      .then(function (res) {
+        msg.className = 'slot-msg ' + (res.ok ? 'ok' : 'err');
+        msg.textContent = res.message + (provider === 'gemini' && res.ok ? ' With only a Gemini key you can use See, but Listen will not work until you add a Groq key.' : '');
+        if (res.slots) renderKeySlots(res.slots, null);
+      })
+      .catch(function (err) {
+        msg.className = 'slot-msg err';
+        msg.textContent = String(err);
+      });
+  });
+
   // ---- Load initial state ----
   function loadAll() {
     invoke('get_settings')
       .then(function (resp) {
+        cachedHotkeyActions = resp.actions || [];
         renderHotkeys(resp.actions);
         renderKeySlots(resp.keySlots, resp.keystoreError);
         syncDisplayControls(resp.settings.display);
@@ -1082,6 +1233,9 @@
         fetchModelsState();
         fetchProfilesState();
         fetchLogs();
+        if (!resp.settings.wizardCompleted) {
+          setWizardVisible(true);
+        }
       })
       .catch(function (err) {
         showMsg('hotkey-msg', String(err), false);

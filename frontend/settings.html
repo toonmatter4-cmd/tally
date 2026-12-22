@@ -22,6 +22,7 @@
       <button type="button" class="tab" data-tab="profiles">Profiles</button>
       <button type="button" class="tab" data-tab="display">Display</button>
       <button type="button" class="tab" data-tab="audio">Audio</button>
+      <button type="button" class="tab" data-tab="check">Check</button>
       <button type="button" class="tab" data-tab="logs">Logs</button>
       <button type="button" class="tab" data-tab="about">About</button>
     </nav>
@@ -213,6 +214,15 @@
         <p id="audio-msg" class="msg ok" hidden></p>
       </section>
 
+      <section id="tab-check" class="panel" hidden>
+        <p class="note">Runs all 8 pre-meeting checks: keys, hotkeys, Meeting mode audio (turned back OFF if it was OFF), in-memory screenshot, overlay protection, hit-test loop, chat &amp; silent-clip transcription round trip, and model capabilities.</p>
+        <div class="actions" style="margin-top:0;margin-bottom:10px;">
+          <button id="check-run" type="button" class="secondary">Run check</button>
+        </div>
+        <div id="check-results" class="check-results"></div>
+        <p id="check-msg" class="msg ok" hidden></p>
+      </section>
+
       <section id="tab-logs" class="panel" hidden>
         <p id="logs-limitation" class="focus-hint" style="margin-bottom:8px;">Meeting mode OFF stops capture and wipes the buffer; Panic stops capture and wipes the buffer. Open gate: B4 (switching to a different output device) is not yet tested on a second device.</p>
         <div class="log-toolbar">
@@ -238,7 +248,61 @@
           <dt>Capture protection</dt><dd id="about-affinity">-</dd>
           <dt>Focus hint</dt><dd>Opening Settings takes keyboard focus; do not open it during a slideshow.</dd>
           <dt>Phase 1 note</dt><dd id="about-limitation">-</dd>
+          <dt>Setup</dt><dd><button id="open-wizard-btn" type="button" class="secondary">Re-run first-run wizard</button></dd>
         </dl>
+      </section>
+
+      <section id="wizard-view" class="wizard-view" hidden>
+        <div class="wizard-head">
+          <h2>First-run setup (<span id="wizard-step-num">1</span>/5)</h2>
+          <button id="wizard-skip" type="button" class="secondary">Close wizard</button>
+        </div>
+
+        <div class="wizard-step" data-step="1">
+          <h3>Welcome &amp; privacy</h3>
+          <p class="note permanent-note">While Meeting mode is on, audio is buffered <strong>locally in memory</strong> (the last 45 seconds, never saved to disk). Audio is sent to Groq <strong>only when you press Listen</strong>. A screenshot is sent <strong>only when you press See</strong>: to Groq, and <strong>to Gemini if Gemini is used as the vision fallback</strong>. tally never saves audio or screenshots to disk. tally cannot control what Groq or Gemini do with data they receive; see their own privacy terms. Meeting mode listens to <strong>everything your computer plays</strong>, not only the meeting, and never to the microphone.</p>
+        </div>
+
+        <div class="wizard-step" data-step="2" hidden>
+          <h3>Add your API key</h3>
+          <p class="note permanent-note"><strong>Listen (speech-to-text) and web search need a Groq key.</strong> Get one at <code>console.groq.com</code>. A Gemini key is optional and works only as a chat and vision fallback. With only a Gemini key you can use See, but Listen will not work until you add a Groq key.</p>
+          <div class="key-slot-row">
+            <select id="wiz-provider">
+              <option value="groq">Groq (Slot 1)</option>
+              <option value="gemini">Gemini (Slot 3)</option>
+            </select>
+            <input id="wiz-key-input" type="password" autocomplete="off" placeholder="Paste API key…" />
+            <button id="wiz-key-save-test" type="button" class="secondary">Save &amp; Test</button>
+          </div>
+          <p id="wiz-key-msg" class="slot-msg" hidden></p>
+        </div>
+
+        <div class="wizard-step" data-step="3" hidden>
+          <h3>Review hotkeys</h3>
+          <p class="note">You can change any shortcut later in Settings → Hotkeys.</p>
+          <div id="wiz-hotkeys-list" class="wiz-hotkeys"></div>
+        </div>
+
+        <div class="wizard-step" data-step="4" hidden>
+          <h3>Zoom screen-capture setting</h3>
+          <p class="note permanent-note">In Zoom: <strong>Settings → Share Screen → Advanced → Screen capture mode → &ldquo;Advanced capture with window filtering&rdquo;</strong>. Google Meet needs nothing.</p>
+          <p class="note">Before a real call, confirm invisibility by checking your own share on a second device or asking a colleague.</p>
+        </div>
+
+        <div class="wizard-step" data-step="5" hidden>
+          <h3>Pre-meeting check</h3>
+          <p class="note">Run the check to verify keys, hotkeys, audio, screenshot, protection, and models.</p>
+          <div class="actions" style="margin-top:0;margin-bottom:10px;">
+            <button id="wiz-check-run" type="button" class="secondary">Run check</button>
+          </div>
+          <div id="wiz-check-results" class="check-results"></div>
+        </div>
+
+        <div class="wizard-nav">
+          <button id="wizard-back" type="button" class="secondary" disabled>Back</button>
+          <button id="wizard-next" type="button" class="secondary">Next</button>
+          <button id="wizard-finish" type="button" class="secondary" hidden>Finish</button>
+        </div>
       </section>
     </main>
 

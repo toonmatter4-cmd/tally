@@ -545,3 +545,94 @@ button.danger:disabled {
 .tabs {
   flex-wrap: wrap;
 }
+
+.check-results {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.check-item {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
+.check-item-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.check-detail {
+  margin-top: 3px;
+  color: var(--muted);
+}
+
+.check-fix {
+  margin-top: 3px;
+  color: var(--warn);
+}
+
+.badge.pass {
+  color: var(--accent);
+  border-color: rgba(110, 231, 183, 0.45);
+}
+
+.badge.warn {
+  color: var(--warn);
+  border-color: rgba(251, 191, 36, 0.45);
+}
+
+.badge.fail {
+  color: var(--bad);
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+.badge.skip {
+  color: var(--muted);
+}
+
+.wizard-view {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 14px;
+}
+
+.wizard-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.wizard-head h2,
+.wizard-step h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+
+.wizard-nav {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.wiz-hotkeys {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 12px;
+  font-size: 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 10px;
+}

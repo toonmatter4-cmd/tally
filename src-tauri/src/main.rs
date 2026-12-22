@@ -10,6 +10,7 @@
 mod audio;
 mod capabilities;
 mod capture;
+mod check_tab;
 mod defaults;
 mod diag;
 mod errors;
@@ -908,6 +909,36 @@ fn clear_logs(ring: tauri::State<'_, Arc<LogRing>>) {
 }
 
 #[tauri::command]
+async fn run_pre_meeting_check(
+    shared: tauri::State<'_, Arc<Shared>>,
+    audio_ctrl: tauri::State<'_, Arc<audio::loopback::AudioControl>>,
+    settings_state: tauri::State<'_, Arc<SettingsState>>,
+    keys: tauri::State<'_, Arc<KeyRuntimeState>>,
+    models_state: tauri::State<'_, Arc<ModelsRuntimeState>>,
+) -> Result<Vec<check_tab::CheckItem>, String> {
+    Ok(check_tab::run_all_checks(
+        Arc::clone(&shared),
+        Arc::clone(&audio_ctrl),
+        Arc::clone(&settings_state),
+        Arc::clone(&keys),
+        Arc::clone(&models_state),
+    )
+    .await)
+}
+
+#[tauri::command]
+fn complete_wizard(settings_state: tauri::State<'_, Arc<SettingsState>>) -> Result<(), String> {
+    let saved = {
+        let mut s = lock(&settings_state.settings);
+        s.wizard_completed = true;
+        s.clone()
+    };
+    settings_store::save_to(&settings_state.path, &saved)?;
+    tracing::info!(action = "complete_wizard", "first-run wizard completed");
+    Ok(())
+}
+
+#[tauri::command]
 fn hide_settings(app: tauri::AppHandle) {
     overlay::hide_settings_window(&app);
 }
@@ -1000,6 +1031,8 @@ fn main() {
             get_profiles_state,
             save_profiles_state,
             reset_profiles_defaults,
+            run_pre_meeting_check,
+            complete_wizard,
             hide_settings,
             quit_app
         ])
@@ -1044,7 +1077,10 @@ fn main() {
             let s_bg = Arc::clone(&settings_state);
             let k_bg = Arc::clone(&key_runtime);
             let m_bg = Arc::clone(&models_state);
-            let initial_buffer_secs = lock(&settings_state.settings).audio.buffer_secs;
+            let (initial_buffer_secs, show_wizard) = {
+                let s = lock(&settings_state.settings);
+                (s.audio.buffer_secs, !s.wizard_completed)
+            };
             let audio_ctrl = Arc::new(audio::loopback::AudioControl::new(initial_buffer_secs));
             app.manage(Arc::clone(&audio_ctrl));
             app.manage(settings_state);
@@ -1053,6 +1089,9 @@ fn main() {
 
             if let Some(settings_win) = app.get_webview_window(overlay::SETTINGS_LABEL) {
                 let _ = overlay::harden_settings_window(&settings_win);
+                if show_wizard {
+                    let _ = settings_win.show();
+                }
             }
 
             let sink = Arc::new(TauriSink::new(app.handle().clone(), Arc::clone(&for_setup)));
