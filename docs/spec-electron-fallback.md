@@ -12,8 +12,8 @@ This is a public, free-to-use project. It is a **fresh rewrite**, licensed **MIT
 
 ## 0. How the agent should work
 
-1. **Study the references first, read-only** (section 1). Write me a short map (max one page per repo) before any application code.
-2. **Do not copy or paste code from either reference.** cue is GPL-3.0, which would force this project to become GPL. OpenCluely is written in Rust/Svelte, and its repo shows two different licenses (the README says MIT, GitHub's sidebar says Apache-2.0), so treat it as ideas-only too. Re-implement from understanding. Ideas, behaviors and UX are free to borrow.
+1. **Plan first.** Design and confirm the architecture before writing application code.
+2. **Write all application code cleanly from scratch.** Keep everything MIT-compatible with no copied third-party code.
 3. **Then propose a plan and wait for my OK** before writing application code.
 4. Build in the phases in section 14. Finish and test each phase before the next. Small commits with clear messages.
 5. **Stack rules:** Electron, plain HTML/CSS/JS, no frontend framework, no bundler, no native Node modules (no Visual Studio / Rust / LLVM needed to build or run). Node 22.12+. Dev dependencies are fine (electron, electron-builder). AI providers sit behind provider-specific adapters (section 9): Groq is primary, Gemini and others are optional fallbacks. If you believe a requirement cannot be met on this stack, say so and propose an alternative instead of silently working around it.
@@ -23,12 +23,11 @@ This is a public, free-to-use project. It is a **fresh rewrite**, licensed **MIT
 
 ---
 
-## 1. References: what to take from each
+## 1. Design goals and scope
 
-### Main reference: OpenCluely V2 (https://github.com/TechyCSR/OpenCluely)
-Rust + Tauri v2 + Svelte 5, Windows. It is the better product, so copy its **product behavior and UX**, then implement it in Electron. Read `src-tauri/` (Rust core: windowing, capture, audio, hotkeys, settings) and `src/` (Svelte UI).
+Fallback stack: Electron, plain HTML/CSS/JS, Windows 11 x64.
 
-| Take this idea from OpenCluely | How we do it in Electron |
+| Feature / technique | How we do it in Electron |
 |---|---|
 | Hidden from capture with `WDA_EXCLUDEFROMCAPTURE` | `setContentProtection(true)` (Electron applies the same flag on Windows 10 2004+) |
 | Non-focus mode (`WS_EX_NOACTIVATE`): overlay never steals keyboard focus, so browsers do not fire tab-switch/blur alerts | Window created with `focusable: false`, shown with `showInactive()`; verified by a focus test (section 15) |
@@ -46,12 +45,9 @@ Rust + Tauri v2 + Svelte 5, Windows. It is the better product, so copy its **pro
 | Dual capture of mic + speaker loopback, offline Whisper, Silero VAD | **Out of scope** (we capture system playback audio only and never the microphone, use Groq Whisper, use simple energy-based silence trimming) |
 | Region snip, Windows OCR, code sidebar, auto-typing into editors, saved multi-chat history, file drop | **Out of scope for v1** |
 
-### Secondary reference: cue (https://github.com/Blueturboguy07/cue)
-Electron, plain JS, GPL-3.0. Use **only** to learn how the Electron-specific hard parts are done: content protection, click-through windows, `getDisplayMedia` loopback audio on Windows, global shortcuts, desktopCapturer screenshots. Do not copy its code, and do not take its publik gateway, local whisper.cpp, meeting memory, résumé or multi-provider matrix.
-
-### What I do not like in either (do better)
-- It is unclear whether the app is listening, seeing, or answering (cue).
-- The click-through mode can lock me out (OpenCluely): see section 3, "Click-through rule".
+### Key pitfalls to avoid
+- It is unclear whether the app is listening, seeing, or answering.
+- The click-through mode can lock me out: see section 3, "Click-through rule".
 - Things silently not answering during a meeting: see sections 3, 5 and 10.
 
 ---
@@ -63,7 +59,7 @@ Electron, plain JS, GPL-3.0. Use **only** to learn how the Electron-specific har
 | Platform | Windows 11 x64 only (every user is on Windows 11) |
 | Usage | About two 1-hour meetings per month. Groq free-tier limits are not a concern, so keep rate-limit handling simple |
 | Framework | Electron, plain JS, no native modules |
-| Approach | Fresh rewrite. OpenCluely is the main reference for product and UX, cue for Electron mechanics |
+| Approach | Fresh build from scratch |
 | License | MIT. Public GitHub repo, free for everyone |
 | Language | English only. Whisper `language` is fixed to `en`; answers are in English |
 | Meeting apps | Zoom and Google Meet, on laptop speakers (no Bluetooth) |
@@ -563,7 +559,7 @@ One button runs and reports pass/fail with a fix hint for each:
 
 ## 14. Build phases (each ends with a working app and passing tests)
 
-**Phase 0: Study and scaffold.** Read OpenCluely (main) and cue (secondary), read-only. Write the one-page-per-repo maps. Create the repo skeleton: MIT license, README stub, `package.json`, `scripts/start.js`, `npm test`, CI workflow. *Done when:* a blank transparent overlay launches on Windows and `npm test` passes.
+**Phase 0: Scaffold.** Create the repo skeleton: MIT license, README stub, `package.json`, `scripts/start.js`, `npm test`, CI workflow. *Done when:* a blank transparent overlay launches on Windows and `npm test` passes.
 
 **Phase 1: Overlay, status, hotkeys, settings.** Overlay window (transparent, non-focusable, automatic click-through, content protection), `status.js`, hotkeys module with capture UI and conflict handling, Panic, settings store, Settings window (also content-protected), logging + Logs tab, operation controller (operation IDs, AbortControllers, 90 s deadline), pipeline state machine driven by **fake responses**. Fake provider servers (Groq-style first) created here. *Done when:* every hotkey gives instant visible feedback and moves the overlay through the right states, there is no way to get locked out of the overlay, and the state-machine, operation-race and click-through tests pass.
 

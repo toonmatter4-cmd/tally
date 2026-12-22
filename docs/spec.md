@@ -10,10 +10,8 @@ Public, free-to-use project. **Fresh rewrite**, licensed **MIT**.
 
 ## 0. How the agent should work
 
-1. **Study the references first, read-only** (section 1). Write me a short map (max one page per repo) before any application code.
-2. **Code reuse rules.**
-   - **cue (GPL-3.0): never copy code.** It would force this project to become GPL.
-   - **OpenCluely (permissive; its README says MIT, GitHub's sidebar says Apache-2.0):** you may adapt small pieces (for example Windows window flags or loopback setup) **only after reading its `LICENSE` file**, keeping any required copyright notice, and listing what you adapted in `THIRD_PARTY_NOTICES.md`. Prefer re-implementing from understanding. Never drag in its extra features (section 1).
+1. **Plan first.** Design and confirm the architecture before writing application code.
+2. **Code reuse rules.** Write all application code cleanly from scratch. List runtime dependency licenses in `THIRD_PARTY_NOTICES.md`. Never drag in unrequested features (section 1).
 3. **Do not add features that are not in this spec.** If you think something is missing, ask me.
 4. **Propose a plan and wait for my OK** before writing application code.
 5. Build in the phases in section 14. Finish and test each phase before the next. Small commits with clear messages.
@@ -30,12 +28,11 @@ Public, free-to-use project. **Fresh rewrite**, licensed **MIT**.
 
 ---
 
-## 1. References: what to take from each
+## 1. Design goals and scope
 
-### Main reference: OpenCluely V2 (https://github.com/TechyCSR/OpenCluely)
-Same stack as ours (Tauri v2, Rust core, Svelte UI), Windows. Read `src-tauri/` (windowing, stealth flags, capture, audio, hotkeys, settings) and `src/` (UI). Take its **product behavior and its working Windows techniques**; build only our features.
+Target stack: Tauri v2, Rust core, plain HTML/CSS/JS UI, Windows 11 x64.
 
-| Take this idea from OpenCluely | Notes for our build |
+| Feature / technique | Notes for our build |
 |---|---|
 | Hidden from capture (`WDA_EXCLUDEFROMCAPTURE`) | Tauri `contentProtected` / `set_content_protected(true)` on **every** window |
 | Non-focus mode (`WS_EX_NOACTIVATE`): never steals keyboard focus, so browsers do not fire tab-switch/blur alerts | `focusable: false` if available in the Tauri version used, otherwise set `WS_EX_NOACTIVATE` (and `WS_EX_TOOLWINDOW`, to stay out of Alt+Tab) with the `windows` crate |
@@ -51,10 +48,7 @@ Same stack as ours (Tauri v2, Rust core, Svelte UI), Windows. Read `src-tauri/` 
 | Frontend + Rust tests and linters in CI | Section 12 |
 | Dual capture mic + speaker, offline Whisper, Silero VAD, region snip, OCR, code sidebar, auto-typing, saved chats, file drop, its other AI providers | **Out of scope.** Do not build or import them |
 
-### Secondary reference: cue (https://github.com/Blueturboguy07/cue)
-Electron, GPL-3.0. Read for ideas only (how it hides the window, hotkeys, loopback). Do not copy code. Do not take its publik gateway, local whisper.cpp, meeting memory, résumé or multi-provider matrix.
-
-### What I do not like in either (do better)
+### Key pitfalls to avoid
 - It is unclear whether the app is listening, seeing or answering.
 - The click-through mode can lock me out: see section 3, "Click-through rule".
 - Things silently not answering during a meeting: see sections 3, 5 and 10.
@@ -69,7 +63,7 @@ Electron, GPL-3.0. Read for ideas only (how it hides the window, hotkeys, loopba
 | Usage | About two 1-hour meetings per month. Groq free-tier limits are not a concern, so keep rate-limit handling simple and do not over-engineer it |
 | Fallback | If the Rust/Tauri toolchain or a Phase 0 spike fails, report it to me; the Electron fallback spec (`docs/spec-electron-fallback.md`) is used only if I approve |
 | Framework | Tauri v2, Rust core, plain HTML/CSS/JS frontend |
-| Approach | Fresh rewrite. OpenCluely is the main reference |
+| Approach | Fresh build from scratch |
 | License | MIT. Public GitHub repo, free for everyone |
 | Language | English only. Whisper `language` is fixed to `en`; answers are in English |
 | Meeting apps | Zoom and Google Meet, on laptop speakers (no Bluetooth) |
@@ -154,7 +148,7 @@ There is **no user-facing click-through toggle or hotkey.** It is automatic.
 - Interactive elements are **only** the pill/drag handle (always, including its buttons) and a narrow vertical scrollbar strip on the answer card when the answer overflows the card height. The rest of the answer card, including its text, and everything else are click-through so you can click, drag and scroll whatever is behind the overlay.
 - The frontend reports the on-screen rectangles of interactive elements to Rust (`set_interactive_rects`), on load and whenever layout changes (`ResizeObserver`), in physical pixels (apply the window scale factor).
 - Rust runs a lightweight **hit-test loop** (about every 16 to 33 ms, only while the overlay is visible): read the cursor position, test it against the rectangles, and call `set_ignore_cursor_events(true)` when outside and `false` when inside. Keep the geometry check as a **pure function** so it is unit-testable.
-- *Why this design:* as far as I know, Tauri's `set_ignore_cursor_events` has no equivalent of Electron's "forward mouse-move events", so the page cannot detect hover while the window ignores the mouse. Check how OpenCluely handles this and use the best working approach; if you find a cleaner one (for example handling `WM_NCHITTEST` so non-interactive areas return transparent), propose it.
+- *Why this design:* Tauri's `set_ignore_cursor_events` has no equivalent of Electron's "forward mouse-move events", so the page cannot detect hover while the window ignores the mouse. Use the cleanest working approach; if handling `WM_NCHITTEST` is cleaner, propose it.
 - **The pill is always interactive**, so I can never get locked out.
 - While the mouse button is held down after starting on an interactive element (dragging the pill or dragging the scrollbar thumb), do not flip back to click-through until release.
 - **Fail-safe:** if the loop errors, stops, or the rectangle list is empty, set `ignore_cursor_events(false)` (the overlay becomes clickable). Never fail into a stuck click-through state. The loop is supervised and restarted if it dies.
@@ -580,7 +574,7 @@ One button runs and reports pass/fail with a fix hint for each:
 
 ## 14. Build phases (each ends with a working app and passing tests)
 
-**Phase 0: Environment, study, and risk spikes.** Run `scripts/check-env.ps1` and report what is missing **before installing anything**; ask me before installing Visual Studio Build Tools or any other large dependency. Read OpenCluely (main) and cue (secondary), read-only, and write the short maps. Create the skeleton: MIT license, README stub, Tauri project with plain-JS frontend, CI. Build two spikes to prove the risky parts early, and test both on my Windows machine: (a) a transparent, content-protected, non-focus overlay with the hit-test click-through loop; (b) **WASAPI loopback capture using the Rust `wasapi` crate** (evaluate it first; use `cpal` only if `wasapi` proves unsuitable, and tell me why before switching) with a live level on the overlay. The audio spike must **prove all four of these** before Phase 1: (1) real system playback is captured (the level follows a YouTube video); (2) samples are converted to 16 kHz mono i16 and pushed into the ring buffer (a buffer-seconds counter plus unit tests for the conversion); (3) silent periods, when WASAPI delivers no packets, keep the buffer time-aligned and do not look like a failure; (4) changing the default output device is detected and capture recovers on its own. *Done when:* the blank overlay launches, I can click windows behind it, I can drag its pill, the overlay does not appear in a Windows screenshot or share, it does not steal focus, the audio spike passes the four proofs above, and `cargo test` passes in CI. If either spike cannot be made to work after reasonable effort, **stop and report the exact failure**, and wait for my decision (see the rule in section 0). Do not start Phase 1 until I approve Phase 0.
+**Phase 0: Environment and risk spikes.** Run `scripts/check-env.ps1` and report what is missing **before installing anything**; ask me before installing Visual Studio Build Tools or any other large dependency. Create the skeleton: MIT license, README stub, Tauri project with plain-JS frontend, CI. Build two spikes to prove the risky parts early, and test both on my Windows machine: (a) a transparent, content-protected, non-focus overlay with the hit-test click-through loop; (b) **WASAPI loopback capture using the Rust `wasapi` crate** (evaluate it first; use `cpal` only if `wasapi` proves unsuitable, and tell me why before switching) with a live level on the overlay. The audio spike must **prove all four of these** before Phase 1: (1) real system playback is captured (the level follows a YouTube video); (2) samples are converted to 16 kHz mono i16 and pushed into the ring buffer (a buffer-seconds counter plus unit tests for the conversion); (3) silent periods, when WASAPI delivers no packets, keep the buffer time-aligned and do not look like a failure; (4) changing the default output device is detected and capture recovers on its own. *Done when:* the blank overlay launches, I can click windows behind it, I can drag its pill, the overlay does not appear in a Windows screenshot or share, it does not steal focus, the audio spike passes the four proofs above, and `cargo test` passes in CI. If either spike cannot be made to work after reasonable effort, **stop and report the exact failure**, and wait for my decision (see the rule in section 0). Do not start Phase 1 until I approve Phase 0.
 
 **Phase 1: Overlay, status, hotkeys, settings.** Production overlay, `status.rs`, hotkeys module with capture UI and conflict handling, Panic, settings store, Settings window (content protected), logging + Logs tab, operation controller (operation IDs, cancellation tokens, 90 s deadline), pipeline state machine driven by **fake responses**, fake provider servers (Groq-style first). *Done when:* every hotkey gives instant visible feedback and moves the overlay through the right states, there is no way to get locked out of the overlay, and the state-machine, operation-race and hit-test tests pass.
 

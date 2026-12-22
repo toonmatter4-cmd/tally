@@ -123,8 +123,8 @@ npx tauri build --bundles nsis
 
 ---
 
-## Credits & notices
+## License & notices
 
-Inspired conceptually by [OpenCluely](https://github.com/OpenCluely) (MIT) and cue (GPL-3.0, design concepts only — zero code copied). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for details.
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for runtime dependency licenses.
 
 Licensed under the [MIT License](LICENSE).
