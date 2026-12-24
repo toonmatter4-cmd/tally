@@ -137,7 +137,9 @@ Hard rules:
 - Frameless (`decorations: false`), transparent, no shadow, always-on-top, `skipTaskbar`, content protected.
 - **Never steals focus** (non-focus mode, section 1). If it grabbed focus, a slideshow, Zoom or Meet could lose keyboard focus, and browsers could fire blur/tab-switch events. Tested in section 15.
 - Fixed-size transparent window (about 420 x 600 px) so content never resizes the window and flickers; the empty area is click-through (see below). Anchored near the top-right by default, draggable by the pill (`data-tauri-drag-region`). Position is remembered. Optional setting "Follow the cursor's screen" (default off).
-- Default look: dark glass, adjustable opacity (default 70 %), text with a subtle shadow so it stays readable over any background. Settings for font size (default 16 px; I read while talking) and opacity.
+- Default look: dark glass, adjustable opacity (default 70 %), text with a subtle shadow so it stays readable over any background. Settings for font size (default 16 px; I read while talking), opacity, and scrollbar side (`Right` / `Left`, default `Right`).
+- **Normal arrow cursor everywhere** on the overlay (no grab, move, resize, or text cursors).
+- While a Listen answer streams in, the answer card **auto-scrolls** to show the newest text. Dragging the scrollbar upward pauses auto-scroll for that answer and resumes on the next answer.
 - No sounds, no notifications, no taskbar entry, no Alt+Tab entry. **System tray icon is not enabled** (it would be visible if I share my whole desktop). Quit with the hotkey; the process name in Task Manager is the app name.
 - **The Settings window and the first-run wizard are also content protected**, so opening them during a share does not expose them.
 
@@ -145,7 +147,7 @@ Hard rules:
 
 There is **no user-facing click-through toggle or hotkey.** It is automatic.
 
-- Interactive elements are **only** the pill/drag handle (always, including its buttons) and a narrow vertical scrollbar strip on the answer card when the answer overflows the card height. The rest of the answer card, including its text, and everything else are click-through so you can click, drag and scroll whatever is behind the overlay.
+- Interactive elements are **only** the pill/drag handle (always, including its buttons) and a narrow vertical scrollbar strip on the answer card (right or left edge, per Settings → Display) when the answer overflows the card height. The rest of the answer card, including its text, and everything else are click-through so you can click, drag and scroll whatever is behind the overlay.
 - The frontend reports the on-screen rectangles of interactive elements to Rust (`set_interactive_rects`), on load and whenever layout changes (`ResizeObserver`), in physical pixels (apply the window scale factor).
 - Rust runs a lightweight **hit-test loop** (about every 16 to 33 ms, only while the overlay is visible): read the cursor position, test it against the rectangles, and call `set_ignore_cursor_events(true)` when outside and `false` when inside. Keep the geometry check as a **pure function** so it is unit-testable.
 - *Why this design:* Tauri's `set_ignore_cursor_events` has no equivalent of Electron's "forward mouse-move events", so the page cannot detect hover while the window ignores the mouse. Use the cleanest working approach; if handling `WM_NCHITTEST` is cleaner, propose it.

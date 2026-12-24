@@ -19,7 +19,7 @@
     return out;
   }
 
-  function scrollbarStripRect(cardRect, scrollHeight, clientHeight, widthPx) {
+  function scrollbarStripRect(cardRect, scrollHeight, clientHeight, widthPx, side) {
     if (!cardRect || !Number.isFinite(scrollHeight) || !Number.isFinite(clientHeight)) {
       return null;
     }
@@ -27,8 +27,9 @@
       return null;
     }
     var w = Number.isFinite(widthPx) && widthPx > 0 ? Math.min(widthPx, cardRect.width) : 12;
+    var left = side === 'left' ? cardRect.left : cardRect.left + cardRect.width - w;
     return {
-      left: cardRect.left + cardRect.width - w,
+      left: left,
       top: cardRect.top,
       width: w,
       height: cardRect.height

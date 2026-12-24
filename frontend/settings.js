@@ -689,6 +689,7 @@
     $('font-size-val').textContent = display.fontSizePx;
     $('opacity').value = display.opacityPercent;
     $('opacity-val').textContent = display.opacityPercent;
+    $('scrollbar-side').value = display.scrollbarSide === 'left' ? 'left' : 'right';
     $('follow-cursor').checked = Boolean(display.followCursorScreen);
   }
 
@@ -697,6 +698,7 @@
       fontSizePx: Number($('font-size').value),
       opacityPercent: Number($('opacity').value),
       followCursorScreen: Boolean($('follow-cursor').checked),
+      scrollbarSide: $('scrollbar-side').value === 'left' ? 'left' : 'right',
     };
     $('font-size-val').textContent = display.fontSizePx;
     $('opacity-val').textContent = display.opacityPercent;
@@ -712,6 +714,7 @@
 
   $('font-size').addEventListener('input', pushDisplay);
   $('opacity').addEventListener('input', pushDisplay);
+  $('scrollbar-side').addEventListener('change', pushDisplay);
   $('follow-cursor').addEventListener('change', pushDisplay);
 
   $('reset-position').addEventListener('click', function () {

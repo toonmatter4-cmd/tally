@@ -25,14 +25,20 @@ test('empty input gives an empty list', () => {
   assert.deepEqual(toPhysicalRects([], 2), []);
 });
 
-test('scrollbarStripRect returns narrow right-edge strip only on overflow', () => {
+test('scrollbarStripRect returns narrow strip on right (default) or left only on overflow', () => {
   assert.deepEqual(scrollbarStripRect(box(8, 56, 404, 460), 800, 460, 12), {
     left: 400,
     top: 56,
     width: 12,
     height: 460
   });
-  assert.equal(scrollbarStripRect(box(8, 56, 404, 460), 460, 460, 12), null);
+  assert.deepEqual(scrollbarStripRect(box(8, 56, 404, 460), 800, 460, 12, 'left'), {
+    left: 8,
+    top: 56,
+    width: 12,
+    height: 460
+  });
+  assert.equal(scrollbarStripRect(box(8, 56, 404, 460), 460, 460, 12, 'left'), null);
   assert.equal(scrollbarStripRect(box(8, 56, 404, 460), 461, 460, 12), null);
   assert.equal(scrollbarStripRect(box(0, 0, 0, 0), 800, 460, 12), null);
 });

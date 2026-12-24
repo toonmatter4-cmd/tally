@@ -26,6 +26,7 @@ pub struct DisplaySettings {
     pub font_size_px: u32,
     pub opacity_percent: u32,
     pub follow_cursor_screen: bool,
+    pub scrollbar_side: String,
 }
 
 impl Default for DisplaySettings {
@@ -34,6 +35,7 @@ impl Default for DisplaySettings {
             font_size_px: DEFAULT_FONT_SIZE_PX,
             opacity_percent: DEFAULT_OPACITY_PERCENT,
             follow_cursor_screen: false,
+            scrollbar_side: "right".to_string(),
         }
     }
 }
@@ -44,6 +46,11 @@ impl DisplaySettings {
         self.opacity_percent = self
             .opacity_percent
             .clamp(MIN_OPACITY_PERCENT, MAX_OPACITY_PERCENT);
+        self.scrollbar_side = if self.scrollbar_side.trim().eq_ignore_ascii_case("left") {
+            "left".to_string()
+        } else {
+            "right".to_string()
+        };
     }
 }
 
@@ -577,6 +584,25 @@ mod tests {
         assert_eq!(s.models.chat_groq, DEFAULT_GROQ_CHAT_MODEL);
         assert_eq!(s.models.vision_groq, None);
         assert_eq!(s.models.gemini_fallback.as_deref(), Some("cand-gem"));
+    }
+
+    #[test]
+    fn legacy_settings_without_scrollbar_side_defaults_to_right_and_normalizes() {
+        let legacy_json =
+            r#"{"display":{"fontSizePx":18,"opacityPercent":80,"followCursorScreen":false}}"#;
+        let mut s: Settings = serde_json::from_str(legacy_json).unwrap();
+        s.sanitize();
+        assert_eq!(s.display.scrollbar_side, "right");
+
+        let left_json = r#"{"display":{"scrollbarSide":"LEFT"}}"#;
+        let mut s2: Settings = serde_json::from_str(left_json).unwrap();
+        s2.sanitize();
+        assert_eq!(s2.display.scrollbar_side, "left");
+
+        let bad_json = r#"{"display":{"scrollbarSide":"middle"}}"#;
+        let mut s3: Settings = serde_json::from_str(bad_json).unwrap();
+        s3.sanitize();
+        assert_eq!(s3.display.scrollbar_side, "right");
     }
 
     #[test]

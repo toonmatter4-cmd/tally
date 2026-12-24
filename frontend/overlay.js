@@ -5,8 +5,11 @@
   var invoke = tauri.core.invoke;
   var listen = tauri.event.listen;
   var S = window.TallyStatus;
+  var AS = window.TallyAutoScroll;
 
   var state = S.createInitialState();
+  var autoScroll = AS.createAutoScrollState();
+  var scrollbarSide = 'right';
   var debugDiag = false;
 
   function $(id) {
@@ -73,7 +76,8 @@
         rect,
         card.scrollHeight,
         card.clientHeight,
-        12
+        12,
+        scrollbarSide
       ) !== null;
     var changed = track.hidden === hasOverflow;
     track.hidden = !hasOverflow;
@@ -130,7 +134,12 @@
 
   $('card-scrollbar').addEventListener('wheel', function (ev) {
     ev.preventDefault();
-    $('card').scrollTop += ev.deltaY;
+    var card = $('card');
+    var prevTop = card.scrollTop;
+    card.scrollTop += ev.deltaY;
+    if (AS.isScrollUpward(prevTop, card.scrollTop)) {
+      AS.onUserScrollUp(autoScroll);
+    }
     updateScrollbarThumb();
   }, { passive: false });
 
@@ -148,11 +157,15 @@
       return;
     }
     // Track click: jump proportionally to where the user clicked.
+    var prevTop = card.scrollTop;
     var rect = track.getBoundingClientRect();
     var thumbH = thumb.getBoundingClientRect().height || 28;
     var maxThumbTop = Math.max(1, rect.height - thumbH);
     var ratio = Math.max(0, Math.min(1, (ev.clientY - rect.top - thumbH / 2) / maxThumbTop));
     card.scrollTop = ratio * Math.max(0, card.scrollHeight - card.clientHeight);
+    if (AS.isScrollUpward(prevTop, card.scrollTop)) {
+      AS.onUserScrollUp(autoScroll);
+    }
     updateScrollbarThumb();
   });
 
@@ -161,10 +174,14 @@
     var track = $('card-scrollbar');
     var thumb = $('card-scrollbar-thumb');
     var card = $('card');
+    var prevTop = card.scrollTop;
     var maxThumbTop = Math.max(1, track.clientHeight - (thumb.getBoundingClientRect().height || 28));
     var maxScroll = Math.max(0, card.scrollHeight - card.clientHeight);
     var dy = ev.clientY - dragStartY;
     card.scrollTop = dragStartScrollTop + (dy / maxThumbTop) * maxScroll;
+    if (AS.isScrollUpward(prevTop, card.scrollTop)) {
+      AS.onUserScrollUp(autoScroll);
+    }
     updateScrollbarThumb();
   });
 
@@ -282,7 +299,11 @@
 
   // ---- 4. Wire events & initial load ----
   listen('status', function (event) {
-    if (S.applyStatus(state, event.payload)) {
+    var p = event.payload;
+    if (p && typeof p.opId === 'number' && p.opId !== autoScroll.opId) {
+      AS.beginAnswer(autoScroll, p.opId);
+    }
+    if (S.applyStatus(state, p)) {
       renderState();
     }
   });
@@ -308,7 +329,17 @@
 
   listen('answer_delta', function (event) {
     if (S.applyAnswerDelta(state, event.payload)) {
+      var p = event.payload;
+      if (p && typeof p.opId === 'number' && p.opId !== autoScroll.opId) {
+        AS.beginAnswer(autoScroll, p.opId);
+      }
       renderState();
+      var card = $('card');
+      var hasOverflow = card.scrollHeight > card.clientHeight + 1;
+      if (AS.shouldAutoScroll(autoScroll, hasOverflow)) {
+        card.scrollTop = card.scrollHeight;
+        updateScrollbarThumb();
+      }
     }
   });
 
@@ -320,6 +351,7 @@
 
   listen('clear', function () {
     S.applyClear(state);
+    AS.beginAnswer(autoScroll, null);
     $('card').scrollTop = 0;
     $('card-scrollbar').hidden = true;
     renderState();
@@ -339,7 +371,9 @@
       var a = Math.max(0.25, Math.min(1, display.opacityPercent / 100));
       document.documentElement.style.setProperty('--glass-opacity', String(a));
     }
-    syncScrollbar(false);
+    scrollbarSide = display.scrollbarSide === 'left' ? 'left' : 'right';
+    $('card-wrap').classList.toggle('scrollbar-left', scrollbarSide === 'left');
+    syncScrollbar(true);
     reportRects();
   }
 

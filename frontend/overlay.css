@@ -12,6 +12,12 @@
   --off: #8a94a6;
 }
 
+*,
+*::before,
+*::after {
+  cursor: default !important;
+}
+
 html,
 body {
   margin: 0;
@@ -44,7 +50,7 @@ body {
   align-items: center;
   gap: 8px;
   padding: 6px 8px 6px 10px;
-  cursor: grab;
+  cursor: default;
 }
 
 .dot {
@@ -93,7 +99,7 @@ body {
   width: 22px;
   height: 22px;
   flex: none;
-  cursor: pointer;
+  cursor: default;
 }
 
 #quit:hover { background: var(--bad); }
@@ -111,6 +117,10 @@ body {
   scrollbar-width: none;
 }
 
+#card-wrap.scrollbar-left #card {
+  padding: 10px 12px 10px 20px;
+}
+
 #card::-webkit-scrollbar {
   display: none;
 }
@@ -123,8 +133,13 @@ body {
   width: 12px;
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.08);
-  cursor: pointer;
+  cursor: default;
   touch-action: none;
+}
+
+#card-wrap.scrollbar-left #card-scrollbar {
+  left: 3px;
+  right: auto;
 }
 
 #card-scrollbar:hover {
@@ -139,7 +154,7 @@ body {
   min-height: 28px;
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.45);
-  cursor: grab;
+  cursor: default;
 }
 
 #card-scrollbar-thumb:hover,
@@ -171,7 +186,7 @@ body {
   background: transparent;
   color: var(--muted);
   font-size: 12px;
-  cursor: pointer;
+  cursor: default;
 }
 #heard-text {
   margin: 3px 0 0;
