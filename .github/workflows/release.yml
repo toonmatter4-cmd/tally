@@ -16,6 +16,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4.2.2
 
+      - name: Verify tag matches tauri.conf.json version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = (Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
+          $expected = "v$version"
+          if ($tag -ne $expected) {
+            throw "Release tag '$tag' does not match tauri.conf.json version '$version' (expected '$expected')."
+          }
+          Write-Host "Tag '$tag' matches version '$version'."
+
       - uses: actions/setup-node@v4.1.0
         with:
           node-version: 22

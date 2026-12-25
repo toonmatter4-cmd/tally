@@ -4,7 +4,7 @@ A lightweight, private **Windows 11 x64** meeting copilot overlay (Tauri v2 + Ru
 
 - **Hidden from screen capture** (`WDA_EXCLUDEFROMCAPTURE`, affinity `17`)
 - **Never steals keyboard focus** (`WS_EX_NOACTIVATE`, `WS_EX_TOOLWINDOW`)
-- **Automatic click-through** around interactive areas (pill, `x`, and visible card)
+- **Automatic click-through** around interactive areas (only the pill and the answer scrollbar are clickable)
 - **Strict RAM-only privacy** — audio and screenshots are never saved to disk and the microphone is never opened
 
 ---
